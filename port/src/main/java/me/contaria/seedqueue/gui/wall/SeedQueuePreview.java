@@ -2,6 +2,7 @@ package me.contaria.seedqueue.gui.wall;
 
 import me.contaria.seedqueue.SeedQueue;
 import me.contaria.seedqueue.SeedQueueEntry;
+import me.voidxwalker.autoreset.Atum;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Tessellator;
 import org.lwjgl.opengl.GL11;
@@ -23,6 +24,7 @@ public class SeedQueuePreview {
     private static final int CHUNK_GENERATED = 0xFFFFFF;
 
     private final SeedQueueEntry seedQueueEntry;
+    private final String seedString;
     private final MinecraftClient client;
 
     private long cooldownStart = Long.MAX_VALUE;
@@ -30,6 +32,8 @@ public class SeedQueuePreview {
 
     public SeedQueuePreview(SeedQueueEntry seedQueueEntry) {
         this.seedQueueEntry = seedQueueEntry;
+        // 1.7.10 Atum has no seed provider, a set seed is configured in Atum.seed
+        this.seedString = Atum.seed == null || Atum.seed.isEmpty() ? String.valueOf(seedQueueEntry.getLevelInfo().getSeed()) : "Set Seed";
         this.client = MinecraftClient.getInstance();
     }
 
@@ -48,15 +52,20 @@ public class SeedQueuePreview {
         this.renderChunkMap(mapX, mapY, cellSize);
 
         if (!this.seedQueueEntry.isReady()) {
-            String progress = Math.max(0, Math.min(100, this.seedQueueEntry.getProgressPercentage())) + "%";
-            int textWidth = this.client.textRenderer.getStringWidth(progress) * textScale;
-            int textY = mapY - (this.client.textRenderer.fontHeight + 4) * textScale;
-            GL11.glPushMatrix();
-            GL11.glTranslatef(pos.x + (pos.width - textWidth) / 2.0F, textY, 0.0F);
-            GL11.glScalef(textScale, textScale, 1.0F);
-            this.client.textRenderer.draw(progress, 0, 0, 0xFFFFFF, true);
-            GL11.glPopMatrix();
+            // like 1.8.9 SeedQueue's loading text: the progress and the seed (or "Set Seed" for set seeds)
+            int lineHeight = (this.client.textRenderer.fontHeight + 4) * textScale;
+            this.drawCenteredText(Math.max(0, Math.min(100, this.seedQueueEntry.getProgressPercentage())) + "%", pos, mapY - lineHeight, textScale);
+            this.drawCenteredText(this.seedString, pos, mapY - 2 * lineHeight, textScale);
         }
+    }
+
+    private void drawCenteredText(String text, Layout.Pos pos, int y, int textScale) {
+        int textWidth = this.client.textRenderer.getStringWidth(text) * textScale;
+        GL11.glPushMatrix();
+        GL11.glTranslatef(pos.x + (pos.width - textWidth) / 2.0F, y, 0.0F);
+        GL11.glScalef(textScale, textScale, 1.0F);
+        this.client.textRenderer.draw(text, 0, 0, 0xFFFFFF, true);
+        GL11.glPopMatrix();
     }
 
     private void renderChunkMap(int x, int y, int cellSize) {

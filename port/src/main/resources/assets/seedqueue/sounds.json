@@ -1,54 +1,56 @@
 {
   "play_instance": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "lock_instance": {
-    "category": "master",
-    "sounds": ["lock_instance"]
+    "sounds": [
+      "seedqueue:lock_instance"
+    ]
   },
   "reset_instance": {
-    "category": "master",
-    "sounds": ["reset_instance"]
+    "sounds": [
+      "seedqueue:reset_instance"
+    ]
   },
   "reset_all": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "reset_column": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "reset_row": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "schedule_join": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "schedule_all": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "scheduled_join_warning": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "start_benchmark": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "finish_benchmark": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "open_wall": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   },
   "bypass_wall": {
-    "category": "master",
-    "sounds": []
+    "sounds": [
+    ]
   }
 }

@@ -1,7 +1,7 @@
 package me.contaria.seedqueue;
 
-import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.world.CreateWorldScreen;
+import net.minecraft.client.MinecraftClient;
 
 import java.util.List;
 import java.util.Optional;
@@ -18,15 +18,10 @@ public class SeedQueueThread extends Thread {
     private final Object lock = new Object();
     private final AtomicBoolean pinged = new AtomicBoolean();
     private volatile boolean running = true;
-    /**
-     * Set by {@link #onEntryCreated}, only accessed from this thread.
-     */
-    private boolean createdEntry;
 
     SeedQueueThread() {
         super("SeedQueue Thread");
         this.setPriority(SeedQueue.config.seedQueueThreadPriority);
-        this.setDaemon(true);
     }
 
     @Override
@@ -39,14 +34,8 @@ public class SeedQueueThread extends Thread {
                     this.pauseSeedQueueEntry();
                     continue;
                 }
-                boolean shouldResumeAfterQueueFull = SeedQueue.shouldResumeAfterQueueFull();
-                if (!SeedQueue.shouldGenerate() || shouldResumeAfterQueueFull) {
-                    boolean shouldResumeGenerating = SeedQueue.shouldResumeGenerating();
-                    if (!shouldResumeGenerating && !SeedQueue.noLockedRemaining() && shouldResumeAfterQueueFull) {
-                        this.pauseSeedQueueEntry();
-                        continue;
-                    }
-                    if (shouldResumeGenerating && this.unpauseSeedQueueEntry()) {
+                if (!SeedQueue.shouldGenerate()) {
+                    if (SeedQueue.shouldResumeGenerating() && this.unpauseSeedQueueEntry()) {
                         continue;
                     }
                     synchronized (this.lock) {
@@ -66,7 +55,6 @@ public class SeedQueueThread extends Thread {
                 this.createSeedQueueEntry();
             } catch (Exception e) {
                 SeedQueue.LOGGER.error("Shutting down SeedQueue Thread...", e);
-                SeedQueue.scheduleTaskOnClientThread(() -> SeedQueue.showMessage("SeedQueue crashed (" + e.getClass().getSimpleName() + "), check the log!"));
                 this.stopQueue();
             }
         }
@@ -107,26 +95,12 @@ public class SeedQueueThread extends Thread {
 
     /**
      * Creates a new {@link SeedQueueEntry} and adds it to the queue.
-     * <p>
-     * This runs Atum's world creation (a {@link CreateWorldScreen} whose init creates the world) on this thread.
-     * {@code MinecraftClientMixin#createQueuedServer} intercepts the resulting {@code startIntegratedServer} call.
      */
     private void createSeedQueueEntry() {
         synchronized (WORLD_CREATION_LOCK) {
-            this.createdEntry = false;
-            new CreateWorldScreen(null).init(MinecraftClient.getInstance(), 0, 0);
-            if (!this.createdEntry) {
-                throw new SeedQueueException("Atum did not create a world! Is Atum running?");
-            }
+            // 1.7.10 Atum creates the world in CreateWorldScreen#init (1.8.9 SeedQueue uses Atum's AtumCreateWorldScreen)
+            new CreateWorldScreen(null).init(MinecraftClient.getInstance(), 1, 1);
         }
-    }
-
-    /**
-     * Called by {@link SeedQueue#createQueuedServer} on this thread once a world has been queued.
-     * (Comparing the queue size before and after is not safe, the Wall Screen can discard entries at the same time.)
-     */
-    void onEntryCreated() {
-        this.createdEntry = true;
     }
 
     public void ping() {

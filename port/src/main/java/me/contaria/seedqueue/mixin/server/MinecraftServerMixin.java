@@ -1,16 +1,21 @@
 package me.contaria.seedqueue.mixin.server;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import me.contaria.seedqueue.SeedQueue;
 import me.contaria.seedqueue.SeedQueueEntry;
 import me.contaria.seedqueue.debug.SeedQueueDeterminismTest;
+import me.contaria.seedqueue.interfaces.SQFileIoThread;
 import me.contaria.seedqueue.interfaces.SQMinecraftServer;
-import me.contaria.seedqueue.mixin.accessor.EntityAccessor;
 import me.contaria.seedqueue.mixin.accessor.SnooperAccessor;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.class_739;
+import net.minecraft.util.FileIoThread;
 import net.minecraft.util.snooper.Snooper;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Final;
@@ -20,18 +25,12 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import java.util.concurrent.atomic.AtomicInteger;
-
+/**
+ * Ported from 1.8.9 SeedQueue. Differences for 1.7.10 are marked as such.
+ */
 @Mixin(MinecraftServer.class)
 public abstract class MinecraftServerMixin implements SQMinecraftServer {
-
-    /**
-     * The server whose thread is the current thread, see {@link #getServerForCurrentThread}.
-     */
-    @Unique
-    private static final ThreadLocal<MinecraftServer> seedQueue$CURRENT_SERVER = new ThreadLocal<>();
 
     @Shadow
     private boolean loading;
@@ -56,18 +55,18 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
     @Unique
     private volatile boolean paused;
 
+    /**
+     * 1.7.10: MinecraftServer doesn't keep its thread (1.8 has MinecraftServer#serverThread and #isOnThread).
+     */
     @Unique
     @Nullable
     private volatile Thread serverThread;
 
     /**
-     * Total time spent paused, only accessed from the server thread.
+     * 1.7.10: total time spent paused, only accessed from the server thread.
      */
     @Unique
     private long pausedMillis;
-
-    @Unique
-    private final AtomicInteger maxEntityId = new AtomicInteger(EntityAccessor.seedQueue$getEntityCount());
 
     @Shadow
     public abstract String getLevelName();
@@ -75,60 +74,56 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
     @Shadow
     public abstract void stopRunning();
 
-    /**
-     * {@link MinecraftServer#getServer} is a static used all over the game (nether portals, commands, skulls, command blocks).
-     * Every server sets it in its constructor, so queued servers must not overwrite the one the player is on.
-     * It is set to the queued server once that is played, see {@code MinecraftClientMixin}.
-     */
-    @WrapWithCondition(
-            method = "<init>",
+    @ModifyExpressionValue(
+            method = "startServerThread",
             at = @At(
-                    value = "FIELD",
-                    target = "Lnet/minecraft/server/MinecraftServer;instance:Lnet/minecraft/server/MinecraftServer;",
-                    opcode = Opcodes.PUTSTATIC
+                    value = "NEW",
+                    target = "(Lnet/minecraft/server/MinecraftServer;Ljava/lang/String;)Lnet/minecraft/server/class_739;"
             )
     )
-    private boolean doNotReplaceInstanceInQueue(MinecraftServer server) {
-        return !SeedQueue.inQueue();
+    private class_739 modifyServerThreadProperties(class_739 thread) {
+        if (SeedQueue.inQueue()) {
+            thread.setPriority(SeedQueue.config.serverThreadPriority);
+        }
+        String name = this.getLevelName();
+        if (name.startsWith("Random Speedrun #") || name.startsWith("Set Speedrun #")) {
+            thread.setName(thread.getName() + " " + name.substring(name.indexOf('#')));
+        } else {
+            thread.setName(thread.getName() + " - " + name);
+        }
+        this.serverThread = thread;
+        return thread;
+    }
+
+    @WrapWithCondition(
+            method = "logProgress",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lorg/apache/logging/log4j/Logger;info(Ljava/lang/String;)V",
+                    remap = false
+            )
+    )
+    private boolean suppressProgressLogInQueue(Logger logger, String string) {
+        return this.seedQueueEntry == null || this.seedQueueEntry.isLoaded();
+    }
+
+    @WrapWithCondition(
+            method = "run",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Ljava/lang/Thread;sleep(J)V",
+                    remap = false
+            )
+    )
+    private boolean doNotSleepInQueue(long ms) {
+        return !this.seedQueue$inQueue();
     }
 
     /**
-     * Code running on a server thread always gets its own server from {@link MinecraftServer#getServer}.
+     * 1.7.10 addition (from 1.16 SeedQueue): queued servers can also pause before and during spawn chunk generation.
+     * 1.8.9 SeedQueue only pauses once a world has finished loading, so a world scheduled to pause keeps generating
+     * until it is done, for example after leaving the Wall Screen, where more worlds generate at once than while playing.
      */
-    @Inject(
-            method = "getServer",
-            at = @At("HEAD"),
-            cancellable = true
-    )
-    private static void getServerForCurrentThread(CallbackInfoReturnable<MinecraftServer> cir) {
-        MinecraftServer server = seedQueue$CURRENT_SERVER.get();
-        if (server != null) {
-            cir.setReturnValue(server);
-        }
-    }
-
-    @Inject(
-            method = "run",
-            at = @At("HEAD")
-    )
-    private void setupServerThread(CallbackInfo ci) {
-        Thread thread = Thread.currentThread();
-        this.serverThread = thread;
-        seedQueue$CURRENT_SERVER.set((MinecraftServer) (Object) this);
-
-        String name = this.getLevelName();
-        if (name != null) {
-            if (name.startsWith("Random Speedrun #") || name.startsWith("Set Speedrun #")) {
-                thread.setName(thread.getName() + " " + name.substring(name.indexOf('#')));
-            } else {
-                thread.setName(thread.getName() + " - " + name);
-            }
-        }
-        if (this.seedQueue$inQueue()) {
-            thread.setPriority(SeedQueue.config.serverThreadPriority);
-        }
-    }
-
     @Inject(
             method = "prepareWorlds",
             at = @At("HEAD")
@@ -153,16 +148,9 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
         }
     }
 
-    @Inject(
-            method = "setupWorld()V",
-            at = @At("HEAD")
-    )
-    private void tickDeterminismTest(CallbackInfo ci) {
-        if (SeedQueueDeterminismTest.ENABLED) {
-            SeedQueueDeterminismTest.onServerTick((MinecraftServer) (Object) this);
-        }
-    }
-
+    /**
+     * Development only, see {@link SeedQueueDeterminismTest}.
+     */
     @Inject(
             method = "prepareWorlds",
             at = @At("TAIL")
@@ -174,10 +162,18 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
     }
 
     /**
-     * "loading" is a bad mapping, it means "finished loading". It is set to true at the end of every iteration of the
-     * tick loop, so the first time it is set the world is ready to be joined.
-     * Queued servers pause here until they are played or discarded.
+     * Development only, see {@link SeedQueueDeterminismTest}.
      */
+    @Inject(
+            method = "setupWorld()V",
+            at = @At("HEAD")
+    )
+    private void tickDeterminismTest(CallbackInfo ci) {
+        if (SeedQueueDeterminismTest.ENABLED) {
+            SeedQueueDeterminismTest.onServerTick((MinecraftServer) (Object) this);
+        }
+    }
+
     @WrapOperation(
             method = "run",
             at = @At(
@@ -187,7 +183,8 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
             )
     )
     private void pauseServer(MinecraftServer server, boolean value, Operation<Void> original) {
-        if (this.loading || this.seedQueueEntry == null) {
+        // "loading" is a bad mapping and actually means something more like "finishedLoading"
+        if (this.loading || !this.seedQueue$inQueue()) {
             original.call(server, value);
             return;
         }
@@ -195,9 +192,23 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
         original.call(server, value);
 
         SeedQueue.LOGGER.info("Finished loading \"{}\".", this.getLevelName());
-        SeedQueue.ping();
         this.seedQueue$tryPausingServer();
         this.seedQueueEntry = null;
+    }
+
+    /**
+     * 1.7.10 addition: the tick loop counts time spent paused as lag and runs up to 2 seconds (40 ticks) of catch-up
+     * ticks right as the player joins. The loop's clock is offset by the time spent paused instead.
+     */
+    @WrapOperation(
+            method = "run",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/server/MinecraftServer;getTimeMillis()J"
+            )
+    )
+    private long excludePausedTimeFromTickLoop(Operation<Long> original) {
+        return original.call() - this.pausedMillis;
     }
 
     @Override
@@ -212,35 +223,17 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
 
     @Override
     public void seedQueue$setEntry(SeedQueueEntry entry) {
-        if (this.serverThread != null) {
-            throw new IllegalStateException("Tried to set the SeedQueueEntry after the server thread was started!");
-        }
         this.seedQueueEntry = entry;
     }
 
     @Override
     public boolean seedQueue$shouldPause() {
         SeedQueueEntry entry = this.seedQueueEntry;
-        if (entry == null) {
+        if (entry == null || entry.isLoaded() || entry.isDiscarded()) {
             return false;
         }
-        if (entry.isLoaded() || entry.isDiscarded()) {
-            return false;
-        }
-        if (this.pauseScheduled || entry.isReady()) {
-            return true;
-        }
-        if (!SeedQueue.config.shouldUseWall() || entry.isLocked()) {
-            return false;
-        }
-        if (SeedQueue.config.resumeOnFilledQueue && entry.isMaxWorldGenerationReached() && SeedQueue.isFull()) {
-            return false;
-        }
-        if (SeedQueue.config.maxWorldGenerationPercentage < 100 && entry.getProgressPercentage() >= SeedQueue.config.maxWorldGenerationPercentage) {
-            entry.setMaxWorldGenerationReached();
-            return true;
-        }
-        return false;
+        // "loading" is a bad mapping, it means something more like "finishedLoading"
+        return this.pauseScheduled || this.loading;
     }
 
     @Override
@@ -265,21 +258,6 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
             this.paused = false;
             this.pausedMillis += System.currentTimeMillis() - pauseStart;
         }
-    }
-
-    /**
-     * The tick loop counts time spent paused as lag and runs up to 2 seconds (40 ticks) of catch-up ticks
-     * right as the player joins. The loop's clock is offset by the time spent paused instead.
-     */
-    @WrapOperation(
-            method = "run",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/minecraft/server/MinecraftServer;getTimeMillis()J"
-            )
-    )
-    private long excludePausedTimeFromTickLoop(Operation<Long> original) {
-        return original.call() - this.pausedMillis;
     }
 
     @Override
@@ -308,18 +286,17 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
         }
     }
 
-    @Override
-    public boolean seedQueue$isDiscarded() {
-        SeedQueueEntry entry = this.seedQueueEntry;
-        return entry != null && entry.isDiscarded();
-    }
-
+    /**
+     * 1.8.9 SeedQueue stops discarded servers with FastReset, which skips saving but still closes the worlds in
+     * {@code stopServer}. In 1.7.10, {@code ServerWorld#close} closes the region files of every world (RegionIo is global),
+     * including the one being played, so discarded servers skip all of {@code stopServer} instead ({@code shouldResetWorld}).
+     * <p>
+     * 1.7.10: every server creates its snooper timer thread in its constructor, which is only cancelled in
+     * {@code stopServer} and only if the snooper became active, so it is cancelled here.
+     */
     @Override
     public void seedQueue$discard() {
-        // makes stopServer skip saving players and worlds and closing the worlds
         this.shouldResetWorld = true;
-        // the snooper timer thread is only cancelled in stopServer and only if the snooper became active (after 100 ticks),
-        // so every discarded world would otherwise leak a thread
         ((SnooperAccessor) this.snooper).seedQueue$getTimer().cancel();
         this.stopRunning();
     }
@@ -334,8 +311,26 @@ public abstract class MinecraftServerMixin implements SQMinecraftServer {
         return this.serverThread;
     }
 
-    @Override
-    public int seedQueue$incrementAndGetEntityID() {
-        return this.maxEntityId.getAndIncrement();
+    /**
+     * 1.7.10 only, see {@code FileIoThreadMixin}: the IO thread normally pauses 10ms after every chunk it writes, and
+     * only stops pausing once a stopping world waits for it in {@code ServerWorld#close}. With SeedQueue a reset
+     * stops the played world (about 600 chunks to save) every few seconds, all through the one global IO thread, so
+     * it writes without pausing for as long as any server is saving to stop.
+     */
+    @WrapMethod(
+            method = "stopServer"
+    )
+    private void writeChunksWithoutPausingWhileStopping(Operation<Void> original) {
+        SQFileIoThread fileIoThread = (SQFileIoThread) FileIoThread.INSTANCE;
+        fileIoThread.seedQueue$startWaiting();
+        long start = System.nanoTime();
+        try {
+            original.call();
+        } finally {
+            fileIoThread.seedQueue$stopWaiting();
+            if (me.contaria.seedqueue.debug.SeedQueueAutoTest.ENABLED) {
+                SeedQueue.LOGGER.info("SeedQueue-Debug | {} stopped in {}ms", ((MinecraftServer) (Object) this).getLevelName(), (System.nanoTime() - start) / 1000000);
+            }
+        }
     }
 }

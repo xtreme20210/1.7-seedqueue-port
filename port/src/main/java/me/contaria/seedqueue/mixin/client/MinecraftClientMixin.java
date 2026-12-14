@@ -1,35 +1,51 @@
 package me.contaria.seedqueue.mixin.client;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.llamalad7.mixinextras.sugar.Share;
+import com.llamalad7.mixinextras.sugar.ref.LocalRef;
 import me.contaria.seedqueue.SeedQueue;
 import me.contaria.seedqueue.SeedQueueEntry;
 import me.contaria.seedqueue.SeedQueueResourcePack;
 import me.contaria.seedqueue.debug.SeedQueueAutoTest;
-import me.contaria.seedqueue.interfaces.SQMinecraftServer;
+import me.contaria.seedqueue.debug.SeedQueueDeterminismTest;
+import me.contaria.seedqueue.debug.SeedQueueSoakTest;
+import me.contaria.seedqueue.debug.SeedQueueSystemInfo;
 import me.contaria.seedqueue.gui.wall.SeedQueueWallScreen;
-import me.contaria.seedqueue.mixin.accessor.MinecraftServerAccessor;
-import me.voidxwalker.autoreset.Atum;
+import me.contaria.seedqueue.interfaces.SQMinecraftServer;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.sound.MusicTracker;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.resource.ResourcePack;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.world.SaveHandler;
 import net.minecraft.world.level.LevelInfo;
+import net.minecraft.world.level.LevelProperties;
 import net.minecraft.world.level.storage.LevelStorageAccess;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.List;
 
-@Mixin(value = MinecraftClient.class, priority = 500)
+/**
+ * Ported from 1.8.9 SeedQueue, whose {@code startIntegratedServer} is the same as 1.7.10's.
+ * <p>
+ * On the SeedQueue thread, Atum's world creation runs vanilla {@code startIntegratedServer}: the world is not
+ * disconnected, level.dat is written and the server is created, but instead of joining, the server is queued.
+ * When an entry is played, {@code startIntegratedServer} runs again with the queued server and its save handler.
+ * <p>
+ * Additions for 1.7.10 are marked as such.
+ */
+@Mixin(MinecraftClient.class)
 public abstract class MinecraftClientMixin {
 
     @Shadow
@@ -42,7 +58,7 @@ public abstract class MinecraftClientMixin {
     private List<ResourcePack> resourcePacks;
 
     /**
-     * Legacy Fabric Loader does not load mod assets, see {@link SeedQueueResourcePack}.
+     * 1.7.10: Legacy Fabric Loader does not load mod assets, see {@link SeedQueueResourcePack}.
      */
     @Inject(
             method = "reloadResources",
@@ -55,26 +71,43 @@ public abstract class MinecraftClientMixin {
     }
 
     /**
-     * On the SeedQueue thread, Atum's world creation ends in this method. Instead of joining the world,
-     * create the server in the background and queue it.
+     * Development only: lets {@code SeedQueueDeterminismTest} choose the seeds of queued worlds.
      */
-    @Inject(
+    @ModifyVariable(
             method = "startIntegratedServer",
             at = @At("HEAD"),
-            cancellable = true
+            argsOnly = true
     )
-    private void createQueuedServer(String worldName, String levelName, LevelInfo levelInfo, CallbackInfo ci) {
-        if (SeedQueue.inQueue()) {
-            SeedQueue.createQueuedServer((MinecraftClient) (Object) this, worldName, levelName, levelInfo);
-            ci.cancel();
+    private LevelInfo overrideLevelInfoForDeterminismTest(LevelInfo levelInfo) {
+        if (SeedQueueDeterminismTest.ENABLED && SeedQueue.inQueue() && levelInfo != null) {
+            return SeedQueueDeterminismTest.overrideLevelInfo(levelInfo);
         }
+        return levelInfo;
     }
 
-    /**
-     * Creating a save handler writes a new session.lock. Vanilla creates the server (and its save handler) after this,
-     * but a queued server already exists, so a new save handler would take the lock away from it and
-     * every chunk save of the played world would fail ("The save is being accessed from another location").
-     */
+    @WrapWithCondition(
+            method = "startIntegratedServer",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/MinecraftClient;connect(Lnet/minecraft/client/world/ClientWorld;)V"
+            )
+    )
+    private boolean doNotDisconnectInQueue(MinecraftClient instance, ClientWorld world) {
+        return !SeedQueue.inQueue();
+    }
+
+    @WrapWithCondition(
+            method = "startIntegratedServer",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Ljava/lang/System;gc()V",
+                    remap = false
+            )
+    )
+    private boolean doNotGcInQueue() {
+        return !SeedQueue.inQueue() && SeedQueue.currentEntry == null;
+    }
+
     @WrapOperation(
             method = "startIntegratedServer",
             at = @At(
@@ -82,13 +115,49 @@ public abstract class MinecraftClientMixin {
                     target = "Lnet/minecraft/world/level/storage/LevelStorageAccess;createSaveHandler(Ljava/lang/String;Z)Lnet/minecraft/world/SaveHandler;"
             )
     )
-    private SaveHandler useQueuedServerSaveHandler(LevelStorageAccess storage, String worldName, boolean createPlayerDataDir, Operation<SaveHandler> original) {
-        SeedQueueEntry entry = SeedQueue.currentEntry;
-        if (entry != null && entry.getServer().worlds != null && entry.getServer().worlds[0] != null) {
-            return entry.getServer().worlds[0].getSaveHandler();
+    private SaveHandler loadSaveHandler(LevelStorageAccess storage, String worldName, boolean createPlayerDataDir, Operation<SaveHandler> original, @Share("saveHandler") LocalRef<SaveHandler> saveHandler) {
+        if (SeedQueue.inQueue()) {
+            saveHandler.set(original.call(storage, worldName, createPlayerDataDir));
+            return saveHandler.get();
         }
-        // if the server has not created its worlds yet, its save handler is created after this one, like in vanilla
+        if (SeedQueue.currentEntry != null) {
+            // creating a new save handler would write a new session.lock and take it away from the queued server,
+            // every chunk save of the played world would then fail
+            return SeedQueue.currentEntry.getSaveHandler();
+        }
         return original.call(storage, worldName, createPlayerDataDir);
+    }
+
+    @WrapOperation(
+            method = "startIntegratedServer",
+            at = @At(
+                    value = "NEW",
+                    target = "(Lnet/minecraft/world/level/LevelInfo;Ljava/lang/String;)Lnet/minecraft/world/level/LevelProperties;"
+            )
+    )
+    private LevelProperties saveLevelProperties(LevelInfo levelInfo, String worldName, Operation<LevelProperties> original, @Share("levelProperties") LocalRef<LevelProperties> levelProperties) {
+        if (SeedQueue.inQueue()) {
+            levelProperties.set(original.call(levelInfo, worldName));
+            return levelProperties.get();
+        }
+        if (SeedQueue.currentEntry != null) {
+            return SeedQueue.currentEntry.getLevelProperties();
+        }
+        return original.call(levelInfo, worldName);
+    }
+
+    @WrapOperation(
+            method = "startIntegratedServer",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/SaveHandler;getLevelProperties()Lnet/minecraft/world/level/LevelProperties;"
+            )
+    )
+    private LevelProperties doNotReadLevelProperties(SaveHandler saveHandler, Operation<LevelProperties> original) {
+        if (SeedQueue.inQueue() || SeedQueue.currentEntry != null) {
+            return null;
+        }
+        return original.call(saveHandler);
     }
 
     @WrapOperation(
@@ -98,12 +167,53 @@ public abstract class MinecraftClientMixin {
                     target = "(Lnet/minecraft/client/MinecraftClient;Ljava/lang/String;Ljava/lang/String;Lnet/minecraft/world/level/LevelInfo;)Lnet/minecraft/server/integrated/IntegratedServer;"
             )
     )
-    private IntegratedServer loadQueuedServer(MinecraftClient client, String worldName, String levelName, LevelInfo levelInfo, Operation<IntegratedServer> original) {
-        SeedQueueEntry entry = SeedQueue.currentEntry;
-        if (entry != null) {
-            return entry.getServer();
+    private IntegratedServer loadServer(MinecraftClient client, String worldName, String levelName, LevelInfo levelInfo, Operation<IntegratedServer> original) {
+        if (!SeedQueue.inQueue() && SeedQueue.currentEntry != null) {
+            IntegratedServer server = SeedQueue.currentEntry.getServer();
+            Thread thread = ((SQMinecraftServer) server).seedQueue$getThread();
+            if (thread != null) {
+                thread.setPriority(Thread.NORM_PRIORITY);
+            }
+            return server;
         }
         return original.call(client, worldName, levelName, levelInfo);
+    }
+
+    @WrapOperation(
+            method = "startIntegratedServer",
+            at = @At(
+                    value = "FIELD",
+                    target = "Lnet/minecraft/client/MinecraftClient;server:Lnet/minecraft/server/integrated/IntegratedServer;",
+                    opcode = Opcodes.PUTFIELD
+            )
+    )
+    private void queueServer(MinecraftClient client, IntegratedServer server, Operation<Void> original, @Local(argsOnly = true, ordinal = 0) String worldName, @Local(argsOnly = true, ordinal = 1) String levelName, @Local(argsOnly = true) LevelInfo levelInfo, @Share("saveHandler") LocalRef<SaveHandler> saveHandler, @Share("levelProperties") LocalRef<LevelProperties> levelProperties) {
+        if (SeedQueue.inQueue()) {
+            if (SeedQueueSoakTest.ENABLED) {
+                SeedQueueSoakTest.track(server);
+            }
+            SeedQueue.add(new SeedQueueEntry(server, worldName, levelName, saveHandler.get(), levelProperties.get(), levelInfo));
+            server.startServerThread();
+            return;
+        }
+        original.call(client, server);
+        if (SeedQueue.currentEntry != null) {
+            SeedQueue.currentEntry.load();
+        }
+    }
+
+    @Inject(
+            method = "startIntegratedServer",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/server/integrated/IntegratedServer;startServerThread()V"
+            ),
+            cancellable = true
+    )
+    private void cancelJoiningWorld(CallbackInfo ci) {
+        if (SeedQueue.inQueue()) {
+            ci.cancel();
+        }
     }
 
     @WrapWithCondition(
@@ -113,32 +223,14 @@ public abstract class MinecraftClientMixin {
                     target = "Lnet/minecraft/server/integrated/IntegratedServer;startServerThread()V"
             )
     )
-    private boolean doNotStartQueuedServerTwice(IntegratedServer server) {
+    private boolean doNotStartServerTwice(IntegratedServer server) {
         return SeedQueue.currentEntry == null;
     }
 
-    @Inject(
-            method = "startIntegratedServer",
-            at = @At(
-                    value = "FIELD",
-                    target = "Lnet/minecraft/client/MinecraftClient;server:Lnet/minecraft/server/integrated/IntegratedServer;",
-                    opcode = Opcodes.PUTFIELD,
-                    shift = At.Shift.AFTER
-            )
-    )
-    private void loadQueuedEntry(CallbackInfo ci) {
-        SeedQueueEntry entry = SeedQueue.currentEntry;
-        if (entry != null) {
-            MinecraftServerAccessor.seedQueue$setInstance(this.server);
-            entry.load();
-        }
-    }
-
     /**
-     * Vanilla polls the server every 200ms while it loads. A queued world is usually already finished,
-     * so poll much more often to not waste up to 200ms per reset.
+     * Development only: vanilla waits forever if the server crashes while loading, fail the tests instead of hanging.
      */
-    @WrapOperation(
+    @Inject(
             method = "startIntegratedServer",
             at = @At(
                     value = "INVOKE",
@@ -146,64 +238,25 @@ public abstract class MinecraftClientMixin {
                     remap = false
             )
     )
-    private void pollQueuedServerFaster(long millis, Operation<Void> original) {
-        // vanilla waits forever if the server crashes while loading, fail the autotest instead of hanging
+    private void failTestsOnCrashedServer(CallbackInfo ci) {
         if (SeedQueueAutoTest.ENABLED && ((SQMinecraftServer) this.server).seedQueue$isStopped()) {
             throw new IllegalStateException("SeedQueue-AutoTest | The integrated server stopped while loading!");
         }
-        original.call(SeedQueue.currentEntry != null ? 5L : millis);
-    }
-
-    @WrapWithCondition(
-            method = {
-                    "startIntegratedServer",
-                    "connect(Lnet/minecraft/client/world/ClientWorld;Ljava/lang/String;)V"
-            },
-            at = @At(
-                    value = "INVOKE",
-                    target = "Ljava/lang/System;gc()V",
-                    remap = false
-            )
-    )
-    private boolean skipGarbageCollectionOnReset() {
-        // with many worlds in memory a full gc is expensive, and every reset runs it twice
-        return !SeedQueue.isActive();
-    }
-
-    /**
-     * When leaving a world, vanilla asks the server to stop and then immediately closes every open region file,
-     * while the stopping server may still be saving chunks on the IO thread ("java.io.IOException: Stream Closed").
-     * Vanilla mostly gets away with it because of the System.gc() that follows, which SeedQueue skips.
-     * <p>
-     * A stopping integrated server closes the region files itself after waiting for the IO thread
-     * ({@code ServerWorld#close}), so this is redundant and skipped while SeedQueue is active.
-     */
-    @WrapWithCondition(
-            method = "connect(Lnet/minecraft/client/world/ClientWorld;Ljava/lang/String;)V",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/minecraft/world/level/storage/LevelStorageAccess;clearAll()V"
-            )
-    )
-    private boolean doNotCloseRegionFilesOfStoppingServer(LevelStorageAccess storage) {
-        return !SeedQueue.isActive();
     }
 
     @Inject(
             method = "startIntegratedServer",
             at = @At("TAIL")
     )
-    private void startSeedQueue(CallbackInfo ci) {
-        // SeedQueue is started after one world has been created, like in 1.16
-        if (Atum.isRunning && !SeedQueue.isActive()) {
-            SeedQueue.start();
-        } else {
+    private void pingSeedQueueThreadOnLoadingWorld(CallbackInfo ci) {
+        if (!SeedQueue.inQueue()) {
             SeedQueue.ping();
         }
     }
 
     /**
-     * Atum's world creation opens screens, which must never happen from the SeedQueue thread.
+     * 1.7.10: Atum's world creation sets the screen to null, which must not happen from the SeedQueue thread
+     * (1.8.9 SeedQueue uses Atum's AtumCreateWorldScreen, which doesn't).
      */
     @Inject(
             method = "setScreen",
@@ -226,23 +279,66 @@ public abstract class MinecraftClientMixin {
         }
     }
 
-    @Inject(
-            method = "runGameLoop",
-            at = @At("HEAD")
+    /**
+     * 1.7.10: when leaving a world, vanilla asks the server to stop and then immediately closes every open region file,
+     * while the stopping server may still be saving chunks ("java.io.IOException: Stream Closed").
+     * A stopping integrated server closes the region files itself after waiting for the IO thread
+     * ({@code ServerWorld#close}), so this is skipped while SeedQueue is active.
+     */
+    @WrapWithCondition(
+            method = "connect(Lnet/minecraft/client/world/ClientWorld;Ljava/lang/String;)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/storage/LevelStorageAccess;clearAll()V"
+            )
     )
-    private void runClientTasks(CallbackInfo ci) {
-        SeedQueue.runClientThreadTasks();
+    private boolean doNotCloseRegionFilesOfStoppingServer(LevelStorageAccess storage) {
+        return !SeedQueue.isActive();
     }
 
-    /**
-     * Like 1.16 SeedQueue (after swapping buffers), Wall Screen upkeep runs once per frame after it has been rendered.
-     */
+    @ModifyExpressionValue(
+            method = "runGameLoop",
+            at = {
+                    @At(
+                            value = "FIELD",
+                            target = "Lnet/minecraft/client/option/GameOptions;debugEnabled:Z",
+                            opcode = Opcodes.GETFIELD
+                    ),
+                    @At(
+                            value = "FIELD",
+                            target = "Lnet/minecraft/client/option/GameOptions;debugProfilerEnabled:Z",
+                            opcode = Opcodes.GETFIELD
+                    )
+            }
+    )
+    private boolean showDebugMenuOnWall(boolean enabled) {
+        return enabled || (SeedQueue.isOnWall() && SeedQueue.config.showDebugMenu);
+    }
+
+    @WrapWithCondition(
+            method = "runGameLoop",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Ljava/lang/Thread;yield()V",
+                    remap = false
+            )
+    )
+    private boolean doNotYieldRenderThreadOnWall() {
+        // because of the increased amount of threads when using SeedQueue,
+        // not yielding the render thread results in a much smoother experience on the Wall Screen
+        return !SeedQueue.isOnWall();
+    }
+
     @Inject(
             method = "runGameLoop",
-            at = @At("TAIL")
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/MinecraftClient;method_6648()V",
+                    shift = At.Shift.AFTER
+            )
     )
     private void finishRenderingWall(CallbackInfo ci) {
-        if (this.currentScreen instanceof SeedQueueWallScreen) {
+        if (SeedQueue.isOnWall()) {
             SeedQueueWallScreen wall = (SeedQueueWallScreen) this.currentScreen;
             wall.joinScheduledInstance();
             wall.populateResetCooldowns();
@@ -250,6 +346,10 @@ public abstract class MinecraftClientMixin {
         }
     }
 
+    /**
+     * 1.7.10: Atum has no stop method to hook (1.8.9 SeedQueue stops in Atum#stopRunning),
+     * SeedQueue stops once Atum is no longer running.
+     */
     @Inject(
             method = "tick",
             at = @At("HEAD")
@@ -269,40 +369,34 @@ public abstract class MinecraftClientMixin {
         }
     }
 
-    @WrapWithCondition(
-            method = "runGameLoop",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Ljava/lang/Thread;yield()V",
-                    remap = false
-            )
+    @Inject(
+            method = "initializeGame",
+            at = @At("TAIL")
     )
-    private boolean doNotYieldRenderThreadOnWall() {
-        // because of the increased amount of threads when using SeedQueue,
-        // not yielding the render thread results in a much smoother experience on the Wall Screen
-        return !SeedQueue.isOnWall();
-    }
-
-    @WrapWithCondition(
-            method = "tick",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/minecraft/client/sound/MusicTracker;tick()V"
-            )
-    )
-    private boolean doNotPlayMusicOnWall(MusicTracker musicTracker) {
-        return !SeedQueue.isOnWall();
+    private void logSystemInformation(CallbackInfo ci) {
+        SeedQueueSystemInfo.logSystemInformation();
     }
 
     @Inject(
             method = "stop",
-            at = @At("HEAD")
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/MinecraftClient;connect(Lnet/minecraft/client/world/ClientWorld;)V",
+                    shift = At.Shift.AFTER
+            )
     )
     private void shutdownQueue(CallbackInfo ci) {
-        try {
+        SeedQueue.stop();
+    }
+
+    @Inject(
+            method = "printCrashReport",
+            at = @At("HEAD")
+    )
+    private void shutdownQueueOnCrash(CallbackInfo ci) {
+        // don't try to stop SeedQueue if Minecraft crashes before the client is initialized
+        if (MinecraftClient.getInstance() != null && MinecraftClient.getInstance().method_6640()) {
             SeedQueue.stop();
-        } catch (Throwable t) {
-            SeedQueue.LOGGER.error("Failed to stop SeedQueue!", t);
         }
     }
 }

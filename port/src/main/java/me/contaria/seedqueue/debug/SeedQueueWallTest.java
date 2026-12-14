@@ -69,15 +69,9 @@ public final class SeedQueueWallTest {
                     client.options.pauseOnLostFocus = false;
                     Atum.isRunning = true;
                     Atum.loopPrevent2 = true;
-                    next(State.FIRST_WORLD);
-                    client.setScreen(new TitleScreen());
-                }
-                break;
-            case FIRST_WORLD:
-                if (inWorld(client)) {
-                    log("Joined first world, SeedQueue active: " + SeedQueue.isActive() + ". Resetting to the Wall.");
-                    Atum.hotkeyPressed = true;
+                    // like 1.8.9 SeedQueue, the first reset starts SeedQueue and opens the Wall right away
                     next(State.WAIT_FOR_WALL);
+                    client.setScreen(new TitleScreen());
                 }
                 break;
             case WAIT_FOR_WALL:
@@ -136,10 +130,10 @@ public final class SeedQueueWallTest {
                     check(wall.getMainPreview(0) != null && wall.getMainPreview(0).getSeedQueueEntry() == lockedEntry, "locked instance moved away from position 0");
                     log("Playing the locked instance with a mouse click bound to play.");
                     // bind play to the left mouse button for this, to also test mouse input
-                    int playCode = SeedQueueKeyBindings.play.getCode();
-                    SeedQueueKeyBindings.play.setCode(-100);
+                    int playCode = SeedQueueKeyBindings.play.getPrimaryKey();
+                    SeedQueueKeyBindings.play.setPrimaryKey(-100);
                     click(wall, 0, 0);
-                    SeedQueueKeyBindings.play.setCode(playCode);
+                    SeedQueueKeyBindings.play.setPrimaryKey(playCode);
                     check(client.getServer() == lockedEntry.getServer(), "the played server is not the locked instance's server");
                     next(State.PLAYING);
                 }
@@ -155,10 +149,7 @@ public final class SeedQueueWallTest {
             case BACK_TO_WALL:
                 if (wall != null && mainFilled(wall, false)) {
                     log("Back on the Wall. Starting a benchmark of " + BENCHMARK_RESETS + " resets.");
-                    int code = SeedQueueKeyBindings.startBenchmark.getCode();
-                    SeedQueueKeyBindings.startBenchmark.setCode(Keyboard.KEY_B);
                     press(wall, Keyboard.KEY_B, 0);
-                    SeedQueueKeyBindings.startBenchmark.setCode(code);
                     check(wall.isBenchmarking(), "start benchmark did not start a benchmark");
                     next(State.BENCHMARK);
                 }
@@ -173,8 +164,9 @@ public final class SeedQueueWallTest {
             case AFTER_BENCHMARK:
                 if (wall != null && now - stateStart > 1000) {
                     screenshot(client, "wall-benchmark");
-                    press(wall, Keyboard.KEY_ESCAPE, 0);
-                    check(client.currentScreen instanceof TitleScreen, "quit wall (Escape) did not open the title screen");
+                    // Shift+Escape on the Wall
+                    wall.quit();
+                    check(client.currentScreen instanceof TitleScreen, "quit wall (Shift+Escape) did not open the title screen");
                     next(State.CHECK_STOPPED);
                 }
                 break;
@@ -268,7 +260,6 @@ public final class SeedQueueWallTest {
 
     private enum State {
         WAITING_FOR_TITLE,
-        FIRST_WORLD,
         WAIT_FOR_WALL,
         WAIT_FOR_FILLED_WALL,
         LOCK_AND_RESET,

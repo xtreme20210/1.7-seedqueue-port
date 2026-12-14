@@ -38,6 +38,21 @@ loom {
 			vmArg "-Xmx3G"
 			runDir "run-autotest"
 		}
+		// Long session test, see SeedQueueSoakTest: ./gradlew runSoakTest
+		// -PclearBigTreeWorld=true applies the 1.7 memory patch fix (BigTreeFeature keeps its last world)
+		soakTest {
+			inherit client
+			name "SeedQueue Soak Test"
+			vmArg "-Dseedqueue.autotest=true"
+			vmArg "-Dseedqueue.autotest.mode=soak"
+			vmArg "-Dseedqueue.autotest.soakVerbose=${project.findProperty('soakVerbose') ?: 'false'}"
+			vmArg "-Dseedqueue.autotest.soakPlays=${project.findProperty('soakPlays') ?: '100'}"
+			vmArg "-Dseedqueue.autotest.soakWallResets=${project.findProperty('soakWallResets') ?: '300'}"
+			vmArg "-Dseedqueue.autotest.hardTimeout=1500000"
+			vmArg "-Dseedqueue.debug.clearBigTreeWorld=${project.findProperty('clearBigTreeWorld') ?: 'false'}"
+			vmArg "-Xmx3G"
+			runDir "run-autotest"
+		}
 		// Biome surface race stress test, see SeedQueueSurfaceRaceTest: ./gradlew runSurfaceTest
 		// -PsharedSurfaceBlocks=true restores the vanilla race (negative control)
 		surfaceTest {
@@ -45,6 +60,7 @@ loom {
 			name "SeedQueue Surface Race Test"
 			vmArg "-Dseedqueue.autotest=true"
 			vmArg "-Dseedqueue.autotest.mode=surface"
+			vmArg "-Dmixin.debug.export=${project.findProperty('mixinExport') ?: 'false'}"
 			vmArg "-Dseedqueue.debug.sharedSurfaceBlocks=${project.findProperty('sharedSurfaceBlocks') ?: 'false'}"
 			runDir "run-autotest"
 		}

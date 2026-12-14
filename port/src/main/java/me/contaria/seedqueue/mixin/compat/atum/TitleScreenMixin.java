@@ -20,7 +20,7 @@ import java.util.Optional;
 /**
  * 1.7.10 Atum resets by opening the title screen. Its {@code TitleScreen#init} handler then opens a
  * {@code CreateWorldScreen} which creates the next world. When SeedQueue is active, this opens the Wall Screen
- * or loads the next queued world instead (the 1.16 equivalent is {@code AtumMixin#openSeedQueueWallScreen}).
+ * or loads the next queued world instead (the 1.8.9 equivalent is {@code AtumMixin#openSeedQueueWallScreen} on Atum#createNewWorld).
  */
 @Mixin(value = TitleScreen.class, priority = 1500)
 public abstract class TitleScreenMixin {
@@ -38,6 +38,9 @@ public abstract class TitleScreenMixin {
             )
     )
     private void openSeedQueueWallScreen(MinecraftClient client, Screen screen, Operation<Void> original) {
+        if (!SeedQueue.isActive()) {
+            SeedQueue.start();
+        }
         if (!SeedQueue.isActive()) {
             original.call(client, screen);
             return;

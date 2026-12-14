@@ -9,7 +9,8 @@ import me.voidxwalker.autoreset.Atum;
 import net.minecraft.client.gui.DrawableHelper;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.TitleScreen;
-import net.minecraft.client.option.KeyBinding;
+import me.contaria.seedqueue.keybindings.SeedQueueMultiKeyBinding;
+import org.lwjgl.input.Keyboard;
 import net.minecraft.client.util.Window;
 import net.minecraft.util.Identifier;
 import org.jetbrains.annotations.Nullable;
@@ -375,28 +376,36 @@ public class SeedQueueWallScreen extends Screen {
      * Handles a key press with the mouse at the given position in framebuffer pixels.
      */
     public void onKey(int keyCode, double mouseX, double mouseY) {
-        this.handleInput(keyBinding -> SeedQueueKeyBindings.matchesKey(keyBinding, keyCode), mouseX, mouseY);
+        // like 1.8.9 SeedQueue, Shift+Escape quits the Wall
+        if (keyCode == Keyboard.KEY_ESCAPE && Screen.hasShiftDown() && !this.isBenchmarking()) {
+            this.quit();
+            return;
+        }
+        this.handleInput(keyBinding -> keyBinding.matchesKey(keyCode), mouseX, mouseY);
+    }
+
+    /**
+     * Stops resetting and leaves the Wall Screen.
+     */
+    public void quit() {
+        // 1.7.10 Atum has no stop method (1.8.9 SeedQueue calls Atum#stopRunning),
+        // SeedQueue stops itself once Atum stops running (see SeedQueue.tick)
+        Atum.isRunning = false;
+        this.client.setScreen(new TitleScreen());
     }
 
     /**
      * Handles a mouse click at the given position in framebuffer pixels.
      */
     public void onMouse(int button, double mouseX, double mouseY) {
-        this.handleInput(keyBinding -> SeedQueueKeyBindings.matchesMouse(keyBinding, button), mouseX, mouseY);
+        this.handleInput(keyBinding -> keyBinding.matchesMouse(button), mouseX, mouseY);
     }
 
-    private void handleInput(Predicate<KeyBinding> matches, double mouseX, double mouseY) {
+    private void handleInput(Predicate<SeedQueueMultiKeyBinding> matches, double mouseX, double mouseY) {
         if (this.isBenchmarking()) {
             if (matches.test(SeedQueueKeyBindings.cancelBenchmark)) {
                 this.stopBenchmark();
             }
-            return;
-        }
-
-        if (matches.test(SeedQueueKeyBindings.quitWall)) {
-            // 1.7.10 Atum has no stop method, SeedQueue stops itself once Atum stops running (see SeedQueue#tick)
-            Atum.isRunning = false;
-            this.client.setScreen(new TitleScreen());
             return;
         }
 
@@ -416,9 +425,6 @@ public class SeedQueueWallScreen extends Screen {
         }
         if (matches.test(SeedQueueKeyBindings.playNextLock)) {
             this.playNextLock();
-        }
-        if (matches.test(SeedQueueKeyBindings.resetLastLock)) {
-            this.resetInstance(this.lastLockedPreview, true, true, true);
         }
         if (matches.test(SeedQueueKeyBindings.scheduleAll)) {
             this.scheduleAll();

@@ -3,6 +3,10 @@
 Sources: `references/seedqueue` (SeedQueue 1.8.2, Fabric, yarn 1.16.1, ~8.2k LOC, 45 mixins) and
 `references/1.7.10` (decompiled 1.7.10 in **Legacy Fabric yarn** names: mix of named + `class_/field_/method_`).
 
+> **2026-12-14:** the port was restructured to follow the official 1.8.9 port
+> (`references/seedqueue-1.8.9`). Where the sections below disagree with
+> "Alignment with the 1.8.9 port" at the end, the 1.8.9 section is current.
+
 ## Verdict
 
 **Medium-hard, but very doable.** The core idea (run extra `IntegratedServer`s in the background,
@@ -290,3 +294,85 @@ generates on its own server thread, so each world sees exactly the single-thread
 `./gradlew runSurfaceTest` stress-tests it directly. It builds 3000 synthetic chunks with every variant of the three
 biomes, first single-threaded as the reference, then on 8 threads at once, for 3 rounds. With
 `-PsharedSurfaceBlocks=true` (vanilla behaviour): 80–130 chunks wrong every round. With the fix: 0/9000.
+
+---
+
+## Alignment with the 1.8.9 port (2026-12-14)
+
+The official 1.8.9 port (legacy-seedqueue 1.5.2, `references/seedqueue-1.8.9`) is much closer to 1.7.10 than 1.16
+is. The port now follows its layout, names and approaches, and only diverges where 1.7.10 itself differs.
+
+**Taken from 1.8.9:**
+- **Queue flow.** `SeedQueueThread` runs vanilla `CreateWorldScreen.init` (with Atum's settings) on the SeedQueue
+  thread under `WORLD_CREATION_LOCK`. `MinecraftClientMixin` wraps vanilla `startIntegratedServer`: in the queue it
+  reuses nothing, queues the server at the `server` PUTFIELD, starts its thread and returns before joining. On play
+  it reuses the queued entry's save handler and level properties. The old `createQueuedServer` path is gone.
+- **SeedQueue starts on the first Atum reset**, so the Wall opens straight away (before: after the first world).
+- **`MinecraftServer.getServer()`** is an `@Overwrite` backed by a ThreadLocal set at the start of each server's
+  `run()`; the static `instance` write in the constructor is removed.
+- **Synchronization package** (`mixin/server/synchronization`) mirrors 1.8.9 file for file: per-thread
+  IntCache, Mesa noise and seed, biome decorator state, per-thread `BigTreeFeature`, jungle/flower features,
+  top/base blocks (Extreme Hills, Shattered Savanna, Taiga, carvers, lakes, Mesa), flowing fluid, furnace, leaves,
+  redstone wire, falling blocks and the dragon egg, block bounding boxes, stronghold pieces, scheduled ticks,
+  random vector generator, command manager and command provider. The old lock-based `sync` package
+  (decoration lock, entity ID counter lock) is deleted.
+- **Region file read skip** for queued servers moved to `ThreadedAnvilChunkStorageMixin` (1.8.9 name).
+- **Keybinds** are `SeedQueueMultiKeyBinding`s stored in `seedqueue.json`, with 1.8.9's defaults and the 1.8.9
+  keybind screen. They no longer register as vanilla key bindings.
+- **Config fields** match 1.8.9 (`maxConcurrently_onWall`, `wallFPS`, `seedQueueThreadPriority`, `reduceLevelList`,
+  `useWatchdog`, ...). An old config file loses its renamed values and falls back to defaults.
+- **Wall:** Shift+Esc quits the Wall; the preview shows the seed (or "Set Seed") above the percentage; reset-last-lock
+  is dropped (not in 1.8.9).
+- Sounds (`sounds.json`, `SeedQueueSounds`), lang file, watchdog, system info log, F3 debug lines, reduced level list.
+
+**Kept as 1.7.10 divergences (each has a comment in the code):**
+- `SeedQueueResourcePack`: Legacy Fabric Loader doesn't load mod assets.
+- `setScreen` is cancelled on the SeedQueue thread: 1.7.10 Atum's `createLevel` calls `setScreen(null)`.
+- `connect()` skips `clearAll()` while SeedQueue is active (region-file "Stream Closed" race, see above).
+- Paused time is excluded from the tick loop (`pausedMillis`), and servers can pause during spawn-chunk generation
+  (pause points from 1.16).
+- Discarding sets `shouldResetWorld`, cancels the snooper timer and stops the server. 1.8.9 uses FastReset, but
+  1.7.10's `ServerWorld.close` closes region files for every world.
+- `getServer()` falls back to `client.getServer()` instead of failing: 1.7.10 handles some packets on Netty threads.
+- `getGeneratingCount` only counts the played server when the Wall isn't used. 1.8.9 always counts it, so with
+  `maxConcurrently_onWall = 1` its Wall never generates while you are in a world.
+- Atum stopping is detected by polling `Atum.isRunning` in `SeedQueue.tick`.
+- The keybind screen opens from a "SeedQueue Wall Keys..." button in Options → Controls (there is no SpeedrunAPI
+  config screen on 1.7.10).
+- F3 lines are drawn from `InGameHud` (1.7.10 has no `DebugHud`).
+
+**1.7.10-only fixes found during the alignment:**
+- **Stopping worlds hung in `ServerWorld.close`.** `AnvilWorldSaveHandler.clear` waits for the global `FileIoThread`
+  to finish *every* world's chunks (`callbackCount == callbacksCompleted`) and then closes *every* world's region
+  files. With other worlds still saving, that moment may never come, and `callbackCount++` is not atomic, so a lost
+  increment makes the counts unequal forever. Every played world stayed in memory after its reset until the game ran
+  out of memory (soak test: 35 stuck servers, later an OOM after ~28 plays). `AnvilWorldSaveHandlerMixin` now waits
+  only for the stopping world's own storages and closes only its own region files (`FileIoThreadMixin`,
+  `RegionIoAccessor`); `registerCallback` is also synchronized. Writing a played world (~625 chunks) took ~2.2 s on
+  the one IO thread, so fast resets still queued stops behind each other: the stopping server thread now writes its
+  own remaining chunks alongside the IO thread (stops take ~1.3 s, at most 1–2 at once in the soak test), and the
+  IO thread skips its 10 ms pause per chunk while any server is stopping. The soak test now fails if servers never finish
+  stopping, and in verbose mode prints the stack of each server that is neither played nor queued.
+- **Redstone wire** in jungle temples: `wiresGivePower` and the update set are per-thread. The initial value is
+  `true` (1.8.9's ThreadLocal starts at `false`, which breaks redstone on non-main threads).
+- **Jungle temple** pieces share a static stone randomizer: `generate` is synchronized on the piece class.
+- **DoublePlantFeature** keeps the plant type in a field: per-thread like the flower feature.
+- **Keybind conflict:** 1.7.10 keeps one `KeyBinding` per key code, so registering E/T as Wall keys broke the
+  inventory and chat keys in game. Fixed by using 1.8.9's multi-key bindings, which are not vanilla key bindings.
+
+**Not ported:** the Wall's debug FPS graph and profiler overlay, animated textures, StandardSettings and
+state-output compat, the stronghold `field_25` randomizer (decorative stone choice only), WorldPreview.
+
+**Mixin pitfalls hit during the alignment:**
+- A mixin with several lambda field initializers (`ThreadLocal.withInitial(() -> ...)`) and no constructor only got
+  its *last* initializer merged into the target constructor; the other ThreadLocals stayed null (NPE in
+  `FlowerPatchFeature.method_6551`). 1.8.9 works around this with an explicit empty constructor ("fixes a weird
+  mixin bug"); the flower patch, flowing fluid and redstone wire mixins now have one too. Check with
+  `-PmixinExport=true` (`run-autotest/.mixin.out`) and `javap -c` that every `threaded*` field is assigned.
+- `Block.setBoundingBox` is public in the runtime jar (protected in the decompiled source), and an `@Overwrite`
+  may not reduce visibility.
+
+**Test results after the alignment (2026-12-14):** autotest, Wall test, surface race test (0/9000 chunks differ)
+and determinism (every round identical, now including solo-1 vs solo-2 thanks to per-thread `BigTreeFeature`) all
+PASSED. Soak test, 60 plays + 120 Wall resets: PASSED, heap flat at ~300 MB, at most 3 servers stopping at once,
+no exceptions, no "Stream Closed", no OOM.

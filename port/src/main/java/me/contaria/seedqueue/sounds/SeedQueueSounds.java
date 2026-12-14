@@ -6,55 +6,45 @@ import net.minecraft.client.sound.SoundManager;
 import net.minecraft.client.sound.WeightedSoundSet;
 import net.minecraft.util.Identifier;
 
-/**
- * Wall Screen sounds, defined in assets/seedqueue/sounds.json. Resource packs can add sounds to the events that are
- * empty by default; an event without sounds counts as missing, like in 1.16 SeedQueue.
- */
-public final class SeedQueueSounds {
-    public static final Identifier PLAY_INSTANCE = id("play_instance");
-    public static final Identifier LOCK_INSTANCE = id("lock_instance");
-    public static final Identifier RESET_INSTANCE = id("reset_instance");
-    public static final Identifier RESET_ALL = id("reset_all");
-    public static final Identifier RESET_COLUMN = id("reset_column");
-    public static final Identifier RESET_ROW = id("reset_row");
-    public static final Identifier SCHEDULE_JOIN = id("schedule_join");
-    public static final Identifier SCHEDULE_ALL = id("schedule_all");
-    public static final Identifier SCHEDULED_JOIN_WARNING = id("scheduled_join_warning");
-    public static final Identifier START_BENCHMARK = id("start_benchmark");
-    public static final Identifier FINISH_BENCHMARK = id("finish_benchmark");
-    public static final Identifier OPEN_WALL = id("open_wall");
-    public static final Identifier BYPASS_WALL = id("bypass_wall");
+public class SeedQueueSounds {
+    public static final Identifier PLAY_INSTANCE = register("play_instance");
+    public static final Identifier LOCK_INSTANCE = register("lock_instance");
+    public static final Identifier RESET_INSTANCE = register("reset_instance");
+    public static final Identifier RESET_ALL = register("reset_all");
+    public static final Identifier RESET_COLUMN = register("reset_column");
+    public static final Identifier RESET_ROW = register("reset_row");
+    public static final Identifier SCHEDULE_JOIN = register("schedule_join");
+    public static final Identifier SCHEDULE_ALL = register("schedule_all");
+    public static final Identifier SCHEDULED_JOIN_WARNING = register("scheduled_join_warning");
+    public static final Identifier START_BENCHMARK = register("start_benchmark");
+    public static final Identifier FINISH_BENCHMARK = register("finish_benchmark");
+    public static final Identifier OPEN_WALL = register("open_wall");
+    public static final Identifier BYPASS_WALL = register("bypass_wall");
 
-    private SeedQueueSounds() {
+    public static void init() {
     }
 
-    private static Identifier id(String path) {
-        return new Identifier("seedqueue", path);
+    private static Identifier register(String id) {
+        return new Identifier("seedqueue", id);
     }
 
-    /**
-     * @return False if the sound event has no sounds.
-     */
     public static boolean play(Identifier sound) {
-        return play(sound, 0);
+        SoundManager manager = MinecraftClient.getInstance().getSoundManager();
+        WeightedSoundSet soundSet = manager.get(sound);
+        if (soundSet == null || soundSet.getSound() == SoundManager.MISSING_SOUND) {
+            return false;
+        }
+        manager.play(PositionedSoundInstance.master(sound, 1.0f));
+        return true;
     }
 
-    /**
-     * @param delay The delay in ticks.
-     * @return False if the sound event has no sounds.
-     */
     public static boolean play(Identifier sound, int delay) {
         SoundManager manager = MinecraftClient.getInstance().getSoundManager();
         WeightedSoundSet soundSet = manager.get(sound);
-        if (soundSet == null || soundSet.getWeight() <= 0) {
+        if (soundSet == null || soundSet.getSound() == SoundManager.MISSING_SOUND) {
             return false;
         }
-        PositionedSoundInstance instance = PositionedSoundInstance.method_7051(sound);
-        if (delay > 0) {
-            manager.play(instance, delay);
-        } else {
-            manager.play(instance);
-        }
+        manager.play(PositionedSoundInstance.master(sound, 1.0f), delay);
         return true;
     }
 }

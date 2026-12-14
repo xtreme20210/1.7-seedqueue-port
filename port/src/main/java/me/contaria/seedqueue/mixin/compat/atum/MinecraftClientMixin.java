@@ -2,6 +2,7 @@ package me.contaria.seedqueue.mixin.compat.atum;
 
 import com.bawnorton.mixinsquared.TargetHandler;
 import me.contaria.seedqueue.SeedQueue;
+import me.contaria.seedqueue.gui.config.SeedQueueKeybindingsScreen;
 import me.voidxwalker.autoreset.Atum;
 import net.minecraft.client.MinecraftClient;
 import org.spongepowered.asm.mixin.Dynamic;
@@ -34,7 +35,7 @@ public abstract class MinecraftClientMixin {
     }
 
     /**
-     * The Wall Screen has its own reset keys. Atum's hotkey would leave the wall for the title screen.
+     * Like 1.8.9 SeedQueue (AtumMixin#canReset), Atum can not reset on the Wall Screen and the Wall key bindings screen.
      */
     @Dynamic
     @TargetHandler(
@@ -47,7 +48,7 @@ public abstract class MinecraftClientMixin {
             cancellable = true
     )
     private void doNotActivateAtumHotKeyOnWall(CallbackInfo ci, CallbackInfo ci2) {
-        if (SeedQueue.isOnWall()) {
+        if (SeedQueue.isOnWall() || MinecraftClient.getInstance().currentScreen instanceof SeedQueueKeybindingsScreen) {
             Atum.hotkeyPressed = false;
             ci2.cancel();
         }

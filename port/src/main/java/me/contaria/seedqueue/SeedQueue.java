@@ -1,53 +1,49 @@
 package me.contaria.seedqueue;
 
 import me.contaria.seedqueue.debug.SeedQueueAutoTest;
-import me.contaria.seedqueue.debug.SeedQueueDeterminismTest;
+import me.contaria.seedqueue.debug.SeedQueueSystemInfo;
+import me.contaria.seedqueue.debug.SeedQueueWatchdog;
 import me.contaria.seedqueue.gui.wall.SeedQueueWallScreen;
 import me.contaria.seedqueue.interfaces.SQMinecraftServer;
 import me.voidxwalker.autoreset.Atum;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ProgressScreen;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.text.LiteralText;
-import net.minecraft.world.SaveHandler;
-import net.minecraft.world.level.LevelInfo;
-import net.minecraft.world.level.LevelProperties;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.Predicate;
 
+/**
+ * Ported from 1.8.9 SeedQueue. Differences for 1.7.10 are marked as such.
+ */
 public class SeedQueue implements ClientModInitializer {
     public static final Logger LOGGER = LogManager.getLogger("SeedQueue");
-    public static final String VERSION = FabricLoader.getInstance().getModContainer("seedqueue").map(mod -> mod.getMetadata().getVersion().getFriendlyString()).orElse("unknown");
+    private static final String VERSION = FabricLoader.getInstance().getModContainer("seedqueue").map(mod -> mod.getMetadata().getVersion().getFriendlyString()).orElse("unknown");
     private static final Object LOCK = new Object();
 
     public static SeedQueueConfig config;
 
-    private static final Queue<Runnable> CLIENT_TASKS = new LinkedBlockingQueue<>();
-
     private static final Queue<SeedQueueEntry> SEED_QUEUE = new LinkedBlockingQueue<>();
     private static SeedQueueThread thread;
 
-    /**
-     * The entry currently being loaded by the client, see {@code MinecraftClientMixin}.
-     */
-    @Nullable
     public static SeedQueueEntry currentEntry;
 
     @Override
     public void onInitializeClient() {
+        LOGGER.info("Initializing SeedQueue for 1.7.10");
         config = SeedQueueConfig.load();
     }
 
     /**
-     * Polls a new {@link SeedQueueEntry} from the queue and plays it.
+     * Polls a new {@link SeedQueueEntry} from the queue and loads it.
      *
      * @return True if a new {@link SeedQueueEntry} was successfully loaded.
      */
@@ -65,7 +61,7 @@ public class SeedQueue implements ClientModInitializer {
     }
 
     /**
-     * Removes the given {@link SeedQueueEntry} from the queue and plays it.
+     * Removes the given {@link SeedQueueEntry} from the queue and loads it.
      */
     public static void playEntry(@NotNull SeedQueueEntry entry) {
         ensureOnClientThread("load a SeedQueueEntry");
@@ -80,58 +76,24 @@ public class SeedQueue implements ClientModInitializer {
     }
 
     /**
-     * Plays the {@link SeedQueue#currentEntry} and sets it back to {@code null} after.
-     * <p>
-     * This goes through the vanilla {@link MinecraftClient#startIntegratedServer} so other mods' hooks still run,
-     * {@code MinecraftClientMixin} swaps in the already running server.
+     * Loads the {@link SeedQueue#currentEntry} and sets it back to {@code null} after.
      */
     private static void play() {
-        SeedQueueEntry entry = currentEntry;
-        if (entry == null) {
+        ensureOnClientThread("play a SeedQueueEntry");
+        if (currentEntry == null) {
             throw new IllegalStateException("Tried to play a SeedQueueEntry but currentEntry is null!");
         }
-        LOGGER.info("Loading \"{}\"...", entry.getWorldName());
-        try {
-            MinecraftClient.getInstance().startIntegratedServer(entry.getWorldName(), entry.getLevelName(), entry.getLevelInfo());
-        } finally {
-            currentEntry = null;
-        }
-    }
-
-    /**
-     * Creates the integrated server for a queued world. Called on the {@link SeedQueueThread} instead of
-     * {@link MinecraftClient#startIntegratedServer} (see {@code MinecraftClientMixin#createQueuedServer}).
-     * <p>
-     * This is the first half of the vanilla method: it writes level.dat and starts the server thread,
-     * but it does not disconnect the current world, run {@link System#gc}, or join the world.
-     */
-    public static void createQueuedServer(MinecraftClient client, String worldName, String levelName, LevelInfo levelInfo) {
-        if (!inQueue()) {
-            throw new IllegalStateException("Tried to create a queued server off the SeedQueue thread!");
-        }
-        if (SeedQueueDeterminismTest.ENABLED && levelInfo != null) {
-            levelInfo = SeedQueueDeterminismTest.overrideLevelInfo(levelInfo);
-        }
-        SaveHandler saveHandler = client.getCurrentSave().createSaveHandler(worldName, false);
-        LevelProperties levelProperties = saveHandler.getLevelProperties();
-        if (levelProperties == null && levelInfo != null) {
-            levelProperties = new LevelProperties(levelInfo, worldName);
-            saveHandler.saveWorld(levelProperties);
-        }
-        if (levelInfo == null) {
-            if (levelProperties == null) {
-                throw new SeedQueueException("Failed to read level data of \"" + worldName + "\"!");
+        MinecraftClient.getInstance().setScreen(new ProgressScreen() {
+            @Override
+            protected void keyPressed(char id, int code) {
             }
-            levelInfo = new LevelInfo(levelProperties);
-        }
-
-        IntegratedServer server = new IntegratedServer(client, worldName, levelName, levelInfo);
-        // the entry is created before the server thread starts, so the server always knows it's in queue
-        SeedQueueEntry entry = new SeedQueueEntry(server, worldName, levelName, levelInfo);
-        server.startServerThread();
-        add(entry);
-        ((SeedQueueThread) Thread.currentThread()).onEntryCreated();
-        LOGGER.info("Queued \"{}\".", worldName);
+        });
+        MinecraftClient.getInstance().startIntegratedServer(
+                currentEntry.getWorldName(),
+                currentEntry.getLevelName(),
+                currentEntry.getLevelInfo()
+        );
+        currentEntry = null;
     }
 
     /**
@@ -144,6 +106,18 @@ public class SeedQueue implements ClientModInitializer {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * @return True if any {@link SeedQueueEntry} matches the given {@link Predicate}.
+     */
+    public static boolean hasEntryMatching(Predicate<SeedQueueEntry> predicate) {
+        for (SeedQueueEntry entry : SEED_QUEUE) {
+            if (predicate.test(entry)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -189,45 +163,11 @@ public class SeedQueue implements ClientModInitializer {
     }
 
     /**
-     * @return If all {@link SeedQueueEntry} have reached the {@link SeedQueueConfig#maxWorldGenerationPercentage}.
-     */
-    public static boolean allMaxWorldGenerationReached() {
-        for (SeedQueueEntry entry : SEED_QUEUE) {
-            if (!entry.isMaxWorldGenerationReached() && !entry.isLocked()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * @return If all currently generating {@link SeedQueueEntry} are not locked.
-     */
-    public static boolean noLockedRemaining() {
-        for (SeedQueueEntry entry : SEED_QUEUE) {
-            if (entry.isLocked() && !entry.isReady()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
      * @return If the {@link SeedQueueThread} should unpause a {@link SeedQueueEntry} that was previously scheduled to pause.
      */
     public static boolean shouldResumeGenerating() {
         synchronized (LOCK) {
             return getGeneratingCount() < getMaxGeneratingCount();
-        }
-    }
-
-    /**
-     * @return If the {@link SeedQueueThread} should unpause a {@link SeedQueueEntry} that was previously scheduled to pause
-     * (after the queue is filled).
-     */
-    public static boolean shouldResumeAfterQueueFull() {
-        synchronized (LOCK) {
-            return config.resumeOnFilledQueue && isFull() && allMaxWorldGenerationReached();
         }
     }
 
@@ -245,8 +185,8 @@ public class SeedQueue implements ClientModInitializer {
     }
 
     /**
-     * Counts the amount of {@link SeedQueueEntry}'s in the queue that are currently unpaused.
-     * If the Wall Screen is disabled it will also count the main server if it is still generating.
+     * Counts the amount of {@link SeedQueueEntry}'s in the queue that are currently unpaused,
+     * and the main server if it is still generating.
      */
     private static long getGeneratingCount(boolean treatScheduledAsPaused) {
         long count = 0;
@@ -256,8 +196,10 @@ public class SeedQueue implements ClientModInitializer {
             }
         }
 
-        // add 1 when not using wall and the main world is currently generating
-        IntegratedServer currentServer = MinecraftClient.getInstance().getServer();
+        // 1.8.9 SeedQueue always counts the main server here, even on the Wall Screen, where there is none
+        // (the client's server is null), so with maxConcurrently_onWall = 1 nothing would generate on the Wall.
+        // Like 1.16 SeedQueue, only count it when the Wall Screen isn't used.
+        MinecraftServer currentServer = MinecraftClient.getInstance().getServer();
         if (!config.shouldUseWall() && (currentServer == null || !currentServer.isLoading())) {
             count++;
         }
@@ -288,9 +230,11 @@ public class SeedQueue implements ClientModInitializer {
                 return;
             }
 
-            LOGGER.info("Starting SeedQueue v{} (capacity: {}, concurrently: {}, wall: {})...", VERSION, config.maxCapacity, config.maxConcurrently, config.shouldUseWall());
+            SeedQueueSystemInfo.logConfigSettings();
+            LOGGER.info("Starting SeedQueue...");
             thread = new SeedQueueThread();
             thread.start();
+            SeedQueueWatchdog.start();
         }
     }
 
@@ -322,6 +266,8 @@ public class SeedQueue implements ClientModInitializer {
         }
         thread = null;
 
+        SeedQueueWatchdog.stop();
+
         clear();
     }
 
@@ -339,25 +285,24 @@ public class SeedQueue implements ClientModInitializer {
         }
 
         SEED_QUEUE.forEach(SeedQueueEntry::discard);
-
-        MinecraftClient client = MinecraftClient.getInstance();
-        boolean showProgress = client.world == null && client.loadingScreenRenderer != null;
-        if (showProgress) {
-            client.loadingScreenRenderer.setTitle("Clearing SeedQueue...");
-        }
         while (!SEED_QUEUE.isEmpty()) {
-            SEED_QUEUE.removeIf(entry -> ((SQMinecraftServer) entry.getServer()).seedQueue$isStopped());
-            if (showProgress) {
-                client.loadingScreenRenderer.setTask(SEED_QUEUE.size() + " worlds remaining");
-            }
-            try {
-                Thread.sleep(10);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
+            SEED_QUEUE.removeIf(entry -> {
+                Thread serverThread = ((SQMinecraftServer) entry.getServer()).seedQueue$getThread();
+                return serverThread == null || !serverThread.isAlive();
+            });
         }
         System.gc();
+    }
+
+    /**
+     * 1.7.10: called every client tick. 1.7.10 Atum has no stop method to hook (1.8.9 SeedQueue stops in
+     * Atum#stopRunning), it only sets {@link Atum#isRunning} to false, so SeedQueue stops once it notices that.
+     */
+    public static void tick() {
+        SeedQueueAutoTest.tick();
+        if (isActive() && !Atum.isRunning) {
+            stop();
+        }
     }
 
     /**
@@ -390,17 +335,6 @@ public class SeedQueue implements ClientModInitializer {
     }
 
     /**
-     * Called every client tick, stops SeedQueue when Atum stops resetting.
-     * 1.7.10 Atum has no stop method to hook, it only sets {@link Atum#isRunning} to false.
-     */
-    public static void tick() {
-        SeedQueueAutoTest.tick();
-        if (isActive() && !Atum.isRunning) {
-            stop();
-        }
-    }
-
-    /**
      * Pings the currently active {@link SeedQueueThread}.
      */
     public static void ping() {
@@ -417,29 +351,12 @@ public class SeedQueue implements ClientModInitializer {
         return new ArrayList<>(SEED_QUEUE);
     }
 
-    /**
-     * @return The {@link SeedQueueEntry} of the given server if it is still in queue.
-     */
-    public static Optional<SeedQueueEntry> getEntry(IntegratedServer server) {
-        return Optional.ofNullable(((SQMinecraftServer) server).seedQueue$getEntry());
+    public static SeedQueueThread getThread() {
+        return thread;
     }
 
     /**
-     * Schedules the given {@link Runnable} to be run on the client thread.
-     */
-    public static void scheduleTaskOnClientThread(Runnable runnable) {
-        CLIENT_TASKS.add(runnable);
-    }
-
-    public static void runClientThreadTasks() {
-        Runnable runnable;
-        while ((runnable = CLIENT_TASKS.poll()) != null) {
-            runnable.run();
-        }
-    }
-
-    /**
-     * Shows a message to the player. 1.7.10 has no toasts, so this uses chat when in a world and the log otherwise.
+     * 1.7.10: shows a message in chat, or only logs it outside of a world (1.8.9 SeedQueue uses toasts, which 1.7.10 doesn't have).
      */
     public static void showMessage(String message) {
         LOGGER.warn(message);
@@ -454,16 +371,18 @@ public class SeedQueue implements ClientModInitializer {
      */
     public static List<String> getDebugText() {
         List<String> debugText = new ArrayList<>();
+        debugText.add("");
         debugText.add("SeedQueue v" + VERSION);
-        debugText.add("E: " + SEED_QUEUE.size() + "/" + config.maxCapacity
-                + ", C: " + config.maxConcurrently + (config.shouldUseWall() ? " | " + config.maxConcurrently_onWall : "")
-                + ", M: " + config.maxWorldGenerationPercentage + "%");
+        debugText.add(String.join(", ",
+                "E: " + SEED_QUEUE.size() + "/" + SeedQueue.config.maxCapacity,
+                "C: " + SeedQueue.config.maxConcurrently + (SeedQueue.config.shouldUseWall() ? " | " + SeedQueue.config.maxConcurrently_onWall : "")
+        ));
         return debugText;
     }
 
     private static void ensureOnClientThread(String action) {
         if (!MinecraftClient.getInstance().method_6640()) {
-            throw new IllegalStateException("Tried to " + action + " off-thread!");
+            throw new RuntimeException("Tried to " + action + " off-thread!");
         }
     }
 }

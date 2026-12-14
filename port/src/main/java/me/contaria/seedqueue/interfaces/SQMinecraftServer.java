@@ -5,15 +5,9 @@ import org.jetbrains.annotations.Nullable;
 
 public interface SQMinecraftServer {
 
-    /**
-     * @return The {@link SeedQueueEntry} of this server while it is in queue, null once it has finished loading.
-     */
     @Nullable
     SeedQueueEntry seedQueue$getEntry();
 
-    /**
-     * @return True if this server was created by SeedQueue and has not finished loading yet.
-     */
     boolean seedQueue$inQueue();
 
     void seedQueue$setEntry(SeedQueueEntry entry);
@@ -30,20 +24,19 @@ public interface SQMinecraftServer {
 
     void seedQueue$unpause();
 
-    boolean seedQueue$isDiscarded();
-
     /**
-     * Stops this server without saving.
+     * 1.7.10: stops a discarded server without saving, see MinecraftServerMixin.
      */
     void seedQueue$discard();
 
-    @Nullable
-    Thread seedQueue$getThread();
-
     /**
-     * {@code MinecraftServer#isStopped} only exists on the dedicated server.
+     * 1.7.10: {@code MinecraftServer#isStopped} only exists on the dedicated server.
      */
     boolean seedQueue$isStopped();
 
-    int seedQueue$incrementAndGetEntityID();
+    /**
+     * 1.7.10: MinecraftServer doesn't keep its thread (1.8 has MinecraftServer#serverThread).
+     */
+    @Nullable
+    Thread seedQueue$getThread();
 }
