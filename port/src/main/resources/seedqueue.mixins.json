@@ -12,6 +12,7 @@
     "accessor.ServerChunkProviderAccessor",
     "accessor.SnooperAccessor",
     "client.CreateWorldScreenMixin",
+    "client.GameOptionsMixin",
     "client.MinecraftClientMixin",
     "compat.atum.MinecraftClientMixin",
     "compat.atum.MinecraftServerMixin",
@@ -19,16 +20,22 @@
     "server.IntegratedServerMixin",
     "server.MinecraftServerMixin",
     "server.ServerChunkProviderMixin",
+    "server.sync.BiomeMixin",
+    "server.sync.CaveCarverMixin",
     "server.sync.DecorationGeneratorsMixin",
     "server.sync.DragonEggBlockMixin",
     "server.sync.EntityMixin",
+    "server.sync.ExtremeHillsBiomeMixin",
     "server.sync.FallingBlockMixin",
     "server.sync.FlowingFluidBlockMixin",
     "server.sync.InstantFallGeneratorsMixin",
     "server.sync.IntArrayCacheMixin",
     "server.sync.MesaBiomeMixin",
+    "server.sync.RavineCarverMixin",
     "server.sync.ScheduledTickMixin",
+    "server.sync.ShatteredSavannaBiomeMixin",
     "server.sync.StrongholdStructureMixin",
-    "server.sync.StructureFeatureMixin"
+    "server.sync.StructureFeatureMixin",
+    "server.sync.TaigaBiomeMixin"
   ]
 }

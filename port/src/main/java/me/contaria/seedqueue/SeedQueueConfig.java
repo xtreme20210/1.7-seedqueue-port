@@ -31,13 +31,14 @@ public class SeedQueueConfig {
     public boolean resumeOnFilledQueue = false;
 
     // Wall
-    public boolean useWall = false;
+    public boolean useWall = true;
     public int rows = 2;
     public int columns = 2;
     public int resetCooldown = 150;
     public boolean bypassWall = false;
+    public boolean smartSwitch = false;
+    public int preparingPreviews = -1; // auto
     public int wallFPS = 60;
-    public int soundVolume = 100;
 
     // Misc
     public boolean reduceLevelList = true;
@@ -95,8 +96,8 @@ public class SeedQueueConfig {
         this.rows = clamp(this.rows, 1, 10);
         this.columns = clamp(this.columns, 1, 10);
         this.resetCooldown = clamp(this.resetCooldown, 0, 1000);
+        this.preparingPreviews = clamp(this.preparingPreviews, -1, 30);
         this.wallFPS = clamp(this.wallFPS, 5, 255);
-        this.soundVolume = clamp(this.soundVolume, 0, 100);
         this.benchmarkResets = clamp(this.benchmarkResets, 1, 100000);
         this.seedQueueThreadPriority = clamp(this.seedQueueThreadPriority, Thread.MIN_PRIORITY, Thread.MAX_PRIORITY);
         this.serverThreadPriority = clamp(this.serverThreadPriority, Thread.MIN_PRIORITY, Thread.MAX_PRIORITY);

@@ -7,6 +7,7 @@ import me.contaria.seedqueue.SeedQueue;
 import me.contaria.seedqueue.SeedQueueEntry;
 import me.contaria.seedqueue.SeedQueueThread;
 import me.contaria.seedqueue.gui.wall.SeedQueueWallScreen;
+import me.contaria.seedqueue.sounds.SeedQueueSounds;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.TitleScreen;
@@ -45,10 +46,12 @@ public abstract class TitleScreenMixin {
             if (SeedQueue.config.bypassWall) {
                 Optional<SeedQueueEntry> nextSeedQueueEntry = SeedQueue.getEntryMatching(entry -> entry.isReady() && entry.isLocked());
                 if (nextSeedQueueEntry.isPresent()) {
+                    SeedQueueSounds.play(SeedQueueSounds.BYPASS_WALL);
                     SeedQueue.playEntry(nextSeedQueueEntry.get());
                     return;
                 }
             }
+            SeedQueueSounds.play(SeedQueueSounds.OPEN_WALL);
             original.call(client, new SeedQueueWallScreen());
             return;
         }

@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import me.contaria.seedqueue.SeedQueue;
 import me.contaria.seedqueue.SeedQueueEntry;
+import me.contaria.seedqueue.SeedQueueResourcePack;
 import me.contaria.seedqueue.debug.SeedQueueAutoTest;
 import me.contaria.seedqueue.interfaces.SQMinecraftServer;
 import me.contaria.seedqueue.gui.wall.SeedQueueWallScreen;
@@ -13,6 +14,7 @@ import me.voidxwalker.autoreset.Atum;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.sound.MusicTracker;
+import net.minecraft.resource.ResourcePack;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.world.SaveHandler;
 import net.minecraft.world.level.LevelInfo;
@@ -25,6 +27,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.util.List;
+
 @Mixin(value = MinecraftClient.class, priority = 500)
 public abstract class MinecraftClientMixin {
 
@@ -33,6 +37,22 @@ public abstract class MinecraftClientMixin {
 
     @Shadow
     public Screen currentScreen;
+
+    @Shadow
+    private List<ResourcePack> resourcePacks;
+
+    /**
+     * Legacy Fabric Loader does not load mod assets, see {@link SeedQueueResourcePack}.
+     */
+    @Inject(
+            method = "reloadResources",
+            at = @At("HEAD")
+    )
+    private void addSeedQueueResources(CallbackInfo ci) {
+        if (!this.resourcePacks.contains(SeedQueueResourcePack.INSTANCE)) {
+            this.resourcePacks.add(SeedQueueResourcePack.INSTANCE);
+        }
+    }
 
     /**
      * On the SeedQueue thread, Atum's world creation ends in this method. Instead of joining the world,
@@ -212,6 +232,22 @@ public abstract class MinecraftClientMixin {
     )
     private void runClientTasks(CallbackInfo ci) {
         SeedQueue.runClientThreadTasks();
+    }
+
+    /**
+     * Like 1.16 SeedQueue (after swapping buffers), Wall Screen upkeep runs once per frame after it has been rendered.
+     */
+    @Inject(
+            method = "runGameLoop",
+            at = @At("TAIL")
+    )
+    private void finishRenderingWall(CallbackInfo ci) {
+        if (this.currentScreen instanceof SeedQueueWallScreen) {
+            SeedQueueWallScreen wall = (SeedQueueWallScreen) this.currentScreen;
+            wall.joinScheduledInstance();
+            wall.populateResetCooldowns();
+            wall.tickBenchmark();
+        }
     }
 
     @Inject(

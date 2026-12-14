@@ -1,0 +1,54 @@
+{
+  "play_instance": {
+    "category": "master",
+    "sounds": []
+  },
+  "lock_instance": {
+    "category": "master",
+    "sounds": ["lock_instance"]
+  },
+  "reset_instance": {
+    "category": "master",
+    "sounds": ["reset_instance"]
+  },
+  "reset_all": {
+    "category": "master",
+    "sounds": []
+  },
+  "reset_column": {
+    "category": "master",
+    "sounds": []
+  },
+  "reset_row": {
+    "category": "master",
+    "sounds": []
+  },
+  "schedule_join": {
+    "category": "master",
+    "sounds": []
+  },
+  "schedule_all": {
+    "category": "master",
+    "sounds": []
+  },
+  "scheduled_join_warning": {
+    "category": "master",
+    "sounds": []
+  },
+  "start_benchmark": {
+    "category": "master",
+    "sounds": []
+  },
+  "finish_benchmark": {
+    "category": "master",
+    "sounds": []
+  },
+  "open_wall": {
+    "category": "master",
+    "sounds": []
+  },
+  "bypass_wall": {
+    "category": "master",
+    "sounds": []
+  }
+}

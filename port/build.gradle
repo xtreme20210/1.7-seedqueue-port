@@ -29,6 +29,25 @@ loom {
 			vmArg "-Dseedqueue.autotest.resets=10"
 			runDir "run-autotest"
 		}
+		// Wall Screen test, see SeedQueueWallTest: ./gradlew runWallTest
+		wallTest {
+			inherit client
+			name "SeedQueue Wall Test"
+			vmArg "-Dseedqueue.autotest=true"
+			vmArg "-Dseedqueue.autotest.mode=wall"
+			vmArg "-Xmx3G"
+			runDir "run-autotest"
+		}
+		// Biome surface race stress test, see SeedQueueSurfaceRaceTest: ./gradlew runSurfaceTest
+		// -PsharedSurfaceBlocks=true restores the vanilla race (negative control)
+		surfaceTest {
+			inherit client
+			name "SeedQueue Surface Race Test"
+			vmArg "-Dseedqueue.autotest=true"
+			vmArg "-Dseedqueue.autotest.mode=surface"
+			vmArg "-Dseedqueue.debug.sharedSurfaceBlocks=${project.findProperty('sharedSurfaceBlocks') ?: 'false'}"
+			runDir "run-autotest"
+		}
 		// World generation determinism test, see SeedQueueDeterminismTest: ./gradlew runDeterminism
 		// -PsharedIntCache=true restores vanilla's shared IntCache as a known race (negative control)
 		determinism {
@@ -41,6 +60,7 @@ loom {
 			vmArg "-Dseedqueue.autotest.seeds=${project.findProperty('seeds') ?: '6'}"
 			vmArg "-Dseedqueue.autotest.allDiffs=${project.findProperty('allDiffs') ?: 'false'}"
 			vmArg "-Dseedqueue.autotest.rounds=${project.findProperty('rounds') ?: '2'}"
+			vmArg "-Dseedqueue.debug.sharedSurfaceBlocks=${project.findProperty('sharedSurfaceBlocks') ?: 'false'}"
 			vmArg "-Dseedqueue.debug.sharedIntCache=${project.findProperty('sharedIntCache') ?: 'false'}"
 			vmArg "-Xmx4G"
 			runDir "run-autotest"

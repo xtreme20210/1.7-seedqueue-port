@@ -18,6 +18,10 @@ public class SeedQueueThread extends Thread {
     private final Object lock = new Object();
     private final AtomicBoolean pinged = new AtomicBoolean();
     private volatile boolean running = true;
+    /**
+     * Set by {@link #onEntryCreated}, only accessed from this thread.
+     */
+    private boolean createdEntry;
 
     SeedQueueThread() {
         super("SeedQueue Thread");
@@ -109,12 +113,20 @@ public class SeedQueueThread extends Thread {
      */
     private void createSeedQueueEntry() {
         synchronized (WORLD_CREATION_LOCK) {
-            int queued = SeedQueue.getEntries().size();
+            this.createdEntry = false;
             new CreateWorldScreen(null).init(MinecraftClient.getInstance(), 0, 0);
-            if (SeedQueue.getEntries().size() <= queued) {
+            if (!this.createdEntry) {
                 throw new SeedQueueException("Atum did not create a world! Is Atum running?");
             }
         }
+    }
+
+    /**
+     * Called by {@link SeedQueue#createQueuedServer} on this thread once a world has been queued.
+     * (Comparing the queue size before and after is not safe, the Wall Screen can discard entries at the same time.)
+     */
+    void onEntryCreated() {
+        this.createdEntry = true;
     }
 
     public void ping() {

@@ -1,0 +1,15 @@
+seedqueue.key.category=SeedQueue Wall
+seedqueue.key.play=Play Instance
+seedqueue.key.lock=Lock Instance
+seedqueue.key.reset=Reset Instance
+seedqueue.key.resetAll=Reset All
+seedqueue.key.focusReset=Focus Reset
+seedqueue.key.resetRow=Reset Row
+seedqueue.key.resetColumn=Reset Column
+seedqueue.key.playNextLock=Play Next Lock
+seedqueue.key.resetLastLock=Reset Last Lock
+seedqueue.key.scheduleJoin=Schedule Instance
+seedqueue.key.scheduleAll=Schedule All
+seedqueue.key.startBenchmark=Start Benchmark
+seedqueue.key.cancelBenchmark=Stop Benchmark
+seedqueue.key.quitWall=Quit Wall Screen

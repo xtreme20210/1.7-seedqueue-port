@@ -130,6 +130,7 @@ public class SeedQueue implements ClientModInitializer {
         SeedQueueEntry entry = new SeedQueueEntry(server, worldName, levelName, levelInfo);
         server.startServerThread();
         add(entry);
+        ((SeedQueueThread) Thread.currentThread()).onEntryCreated();
         LOGGER.info("Queued \"{}\".", worldName);
     }
 

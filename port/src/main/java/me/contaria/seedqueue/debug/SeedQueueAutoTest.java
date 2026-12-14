@@ -39,6 +39,14 @@ public final class SeedQueueAutoTest {
             stateStart = now;
             startWatchdog();
         }
+        if (SeedQueueSurfaceRaceTest.ENABLED) {
+            SeedQueueSurfaceRaceTest.tick();
+            return;
+        }
+        if (SeedQueueWallTest.ENABLED) {
+            SeedQueueWallTest.tick();
+            return;
+        }
         if (SeedQueueDeterminismTest.ENABLED) {
             SeedQueueDeterminismTest.tick();
             return;
@@ -127,7 +135,7 @@ public final class SeedQueueAutoTest {
             } catch (InterruptedException e) {
                 return;
             }
-            if (state != State.DONE && !SeedQueueDeterminismTest.isDone()) {
+            if (state != State.DONE && !SeedQueueDeterminismTest.isDone() && !SeedQueueWallTest.isDone() && !SeedQueueSurfaceRaceTest.isDone()) {
                 SeedQueue.LOGGER.error("SeedQueue-AutoTest | FAIL: Hard timeout in state {}, halting.", state);
                 for (java.util.Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
                     StringBuilder builder = new StringBuilder("SeedQueue-AutoTest | Thread ").append(entry.getKey().getName()).append(" (").append(entry.getKey().getState()).append(')');

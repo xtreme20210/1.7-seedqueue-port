@@ -222,9 +222,8 @@ Bugs found only by running it (all fixed):
   compile fine but crash at runtime. Use shadows/accessors instead.
 - Vanilla 1.7.10 waits forever in `startIntegratedServer` if the server dies while loading (autotest fails fast instead).
 
-Not done yet: the Wall screen (placeholder class only), keybinds, sounds/lang, config screen, F3 lines,
-deleting discarded world folders, the memory check, and testing with the Wall's high concurrency
-(only `maxConcurrently = 2` was exercised).
+Not done yet: config screen, F3 lines, deleting discarded world folders and the memory check. The Wall has
+been ported since; see the Wall section below.
 
 ### Determinism test (2026-12-13)
 
@@ -247,3 +246,47 @@ entities). Result: **every concurrent and busy round is identical to the baselin
   immediately ("Invalid Biome id"), so the test does exercise real races. Silent-difference detection is shown by the
   warm-up case above.
 - Run the tests in the background with an outer `timeout`; don't use the game window during a run.
+
+## Wall Screen (2026-12-13)
+
+Ported from 1.16 `SeedQueueWallScreen`, always in **chunkmap mode** (there is no WorldPreview on 1.7.10). Each instance
+shows its 25x25 spawn-area chunk map filling in column by column, plus the progress percentage while generating.
+
+- **Ported 1:1:** layout (default grid and `assets/seedqueue/wall/custom_layout.json`, same format, framebuffer
+  pixels); main, locked and preparing groups; `replaceLockedInstances`; `mainFillOrder`; play, lock, reset, reset
+  all/row/column, focus reset, play next lock, reset last lock, schedule join/all with the 95% warning; reset
+  cooldown; `bypassWall`; `smartSwitch`; benchmark; open/bypass/lock/reset sounds (sound packs can fill the empty
+  events); custom `background`/`overlay`/`instance_background`/`instance_overlay`/`lock` textures.
+- **Different from 1.16:**
+  - Keybinds are vanilla key bindings in a "SeedQueue Wall" category of the Controls screen (keys or mouse buttons).
+    1.16's secondary/blocking key combos are not ported.
+  - The defaults E (reset) and T (reset all) show as conflicting with inventory/chat in Controls. That is harmless,
+    since the Wall only exists outside a world.
+  - The benchmark result is drawn on the Wall (no toasts in 1.7.10).
+  - Animated (`.mcmeta`) textures and multiple weighted lock textures are not supported; textures draw static.
+- **Mod assets:** Legacy Fabric Loader does not load mod assets without Legacy Fabric API. `SeedQueueResourcePack`
+  serves `assets/seedqueue` from the jar, so the mod works without that dependency.
+- **Bug found by the Wall test:** `SeedQueueThread` checked "did Atum create a world" by comparing queue sizes. On
+  the Wall, resets on the client thread shrink the queue at the same time, which crashed the thread. Replaced with
+  a direct signal from `SeedQueue#createQueuedServer`.
+- **`./gradlew runWallTest`** drives the Wall through `onKey`/`onMouse`, the same entry points as real input. It
+  opens the Wall via Atum's reset and checks lock (L), reset (E), reset all (T, locked one kept), play via mouse
+  click, reset back to the Wall, a 30-reset benchmark, and quit (Esc) stopping SeedQueue. Screenshots go to
+  `run-autotest/screenshots`. Last run: PASSED, no exceptions.
+
+### Biome surface block race (found 2026-12-13, fixed)
+
+The re-run of the determinism test after the Wall work found 1 differing chunk (Extreme Hills: stone ↔ grass/dirt)
+in 1 of 4 concurrent rounds. Extreme Hills, Shattered Savanna and Taiga build their surface by writing the
+biome's shared `field_7204/7205/7206` (top block, top meta, filler block) per column, then running the shared
+`Biome.method_6426`. Cave and ravine carvers also read the top block. Biomes are singletons, so concurrent worlds
+overwrite each other's values. Mesa only reads these fields, so it is unaffected (its seed cache was already locked).
+
+**Fix:** `BiomeMixin` gives every thread its own copy of the three values, starting from the constructor values.
+Writes in the three surface builders and reads in `method_6426` and both carvers are redirected to it. Each world
+generates on its own server thread, so each world sees exactly the single-threaded vanilla values, with no locking.
+
+**Verification:** the determinism test only hits this race rarely (the control hit it in 1 of 8 rounds), so
+`./gradlew runSurfaceTest` stress-tests it directly. It builds 3000 synthetic chunks with every variant of the three
+biomes, first single-threaded as the reference, then on 8 threads at once, for 3 rounds. With
+`-PsharedSurfaceBlocks=true` (vanilla behaviour): 80–130 chunks wrong every round. With the fix: 0/9000.
