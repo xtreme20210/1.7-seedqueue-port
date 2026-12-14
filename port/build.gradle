@@ -1,0 +1,97 @@
+plugins {
+	id 'fabric-loom' version '1.6-SNAPSHOT'
+	id 'legacy-looming' version '1.6-SNAPSHOT' // must match fabric-loom's version
+	id 'maven-publish'
+}
+
+version = project.mod_version + "+" + project.target_version
+group = project.maven_group
+
+base {
+	archivesName = project.archives_base_name
+}
+
+repositories {
+	maven { url 'https://maven.bawnorton.com/releases' }
+}
+
+loom {
+	runs {
+		client {
+			programArgs "--userProperties", "{}"
+			vmArgs "-Xmx2G"
+		}
+		// End-to-end smoke test, see SeedQueueAutoTest: ./gradlew runAutotest
+		autotest {
+			inherit client
+			name "SeedQueue AutoTest"
+			vmArg "-Dseedqueue.autotest=true"
+			vmArg "-Dseedqueue.autotest.resets=10"
+			runDir "run-autotest"
+		}
+		// World generation determinism test, see SeedQueueDeterminismTest: ./gradlew runDeterminism
+		// -PsharedIntCache=true restores vanilla's shared IntCache as a known race (negative control)
+		determinism {
+			inherit client
+			name "SeedQueue Determinism Test"
+			vmArg "-Dseedqueue.autotest=true"
+			vmArg "-Dseedqueue.autotest.mode=determinism"
+			vmArg "-Dseedqueue.autotest.hardTimeout=900000"
+			vmArg "-Dseedqueue.autotest.seedOrderOffset=${project.findProperty('seedOrderOffset') ?: '0'}"
+			vmArg "-Dseedqueue.autotest.seeds=${project.findProperty('seeds') ?: '6'}"
+			vmArg "-Dseedqueue.autotest.allDiffs=${project.findProperty('allDiffs') ?: 'false'}"
+			vmArg "-Dseedqueue.autotest.rounds=${project.findProperty('rounds') ?: '2'}"
+			vmArg "-Dseedqueue.debug.sharedIntCache=${project.findProperty('sharedIntCache') ?: 'false'}"
+			vmArg "-Xmx4G"
+			runDir "run-autotest"
+		}
+	}
+}
+
+// 1.7.10 uses LWJGL 2, which is most reliable on Java 8
+tasks.withType(net.fabricmc.loom.task.RunGameTask).configureEach {
+	javaLauncher = javaToolchains.launcherFor {
+		languageVersion = JavaLanguageVersion.of(8)
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	mappings "net.legacyfabric:yarn:${project.yarn_mappings}:v2"
+	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+	compileOnly "org.jetbrains:annotations:24.1.0"
+
+	// Atum 1.7.10 (built from references/atum-1.7.10)
+	modImplementation files("libs/atum-4.1.1+1.7.10.jar")
+
+	// MixinSquared lets us target Atum's mixin handlers. Its annotation processor must be registered before Mixin's.
+	include(implementation(annotationProcessor("com.github.bawnorton.mixinsquared:mixinsquared-fabric:${project.mixinsquared_version}")))
+}
+
+processResources {
+	inputs.property "version", version
+
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.encoding = "UTF-8"
+	if (JavaVersion.current().isJava9Compatible()) {
+		it.options.release = 8
+	}
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_1_8
+	targetCompatibility = JavaVersion.VERSION_1_8
+	withSourcesJar()
+}
+
+jar {
+	from("LICENSE") {
+		rename { "${it}_${project.base.archivesName.get()}" }
+	}
+}

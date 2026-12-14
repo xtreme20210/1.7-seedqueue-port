@@ -1,0 +1,34 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "me.contaria.seedqueue.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "client": [
+    "accessor.EntityAccessor",
+    "accessor.MinecraftServerAccessor",
+    "accessor.ServerChunkProviderAccessor",
+    "accessor.SnooperAccessor",
+    "client.CreateWorldScreenMixin",
+    "client.MinecraftClientMixin",
+    "compat.atum.MinecraftClientMixin",
+    "compat.atum.MinecraftServerMixin",
+    "compat.atum.TitleScreenMixin",
+    "server.IntegratedServerMixin",
+    "server.MinecraftServerMixin",
+    "server.ServerChunkProviderMixin",
+    "server.sync.DecorationGeneratorsMixin",
+    "server.sync.DragonEggBlockMixin",
+    "server.sync.EntityMixin",
+    "server.sync.FallingBlockMixin",
+    "server.sync.FlowingFluidBlockMixin",
+    "server.sync.InstantFallGeneratorsMixin",
+    "server.sync.IntArrayCacheMixin",
+    "server.sync.MesaBiomeMixin",
+    "server.sync.ScheduledTickMixin",
+    "server.sync.StrongholdStructureMixin",
+    "server.sync.StructureFeatureMixin"
+  ]
+}
