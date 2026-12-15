@@ -2,91 +2,211 @@ package me.contaria.seedqueue.gui.wall;
 
 import me.contaria.seedqueue.SeedQueue;
 import me.contaria.seedqueue.SeedQueueEntry;
+import me.contaria.seedqueue.compat.SeedQueuePreviewFrameBuffer;
+import me.contaria.seedqueue.interfaces.SQWorldRenderer;
+import me.contaria.seedqueue.worldpreview.WorldPreview;
+import me.contaria.seedqueue.worldpreview.WorldPreviewProperties;
 import me.voidxwalker.autoreset.Atum;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawableHelper;
+import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.render.Tessellator;
+import net.minecraft.client.render.WorldRenderer;
+import net.minecraft.client.resource.language.I18n;
 import org.lwjgl.opengl.GL11;
 
-/**
- * One instance on the Wall Screen.
- * <p>
- * 1.7.10 has no WorldPreview, so this always works like 1.16 SeedQueue's chunkmap mode: the instance shows a map of
- * its 25x25 chunk spawn area filling in as the chunks are generated, and can be interacted with right away.
- */
-public class SeedQueuePreview {
-    /**
-     * Color of a chunk that has not been generated yet, same as 1.16's empty chunk status.
-     */
-    private static final int CHUNK_EMPTY = 0x545454;
-    /**
-     * Color of a generated chunk, same as 1.16's full chunk status.
-     */
-    private static final int CHUNK_GENERATED = 0xFFFFFF;
+import java.util.List;
+import java.util.function.Consumer;
 
+/**
+ * One instance on the Wall Screen, ported from 1.8.9 SeedQueue.
+ * <p>
+ * 1.7.10 differences: there is no StandardSettings cache, no animated lock textures, and chunks are built on the
+ * render thread until the deadline given by the Wall Screen, see {@link WorldPreviewProperties#buildChunks}.
+ */
+public class SeedQueuePreview extends DrawableHelper {
+    private final SeedQueueWallScreen wall;
     private final SeedQueueEntry seedQueueEntry;
-    private final String seedString;
+    private WorldPreviewProperties previewProperties;
+    private WorldRenderer worldRenderer;
+
     private final MinecraftClient client;
+
+    private final int width;
+    private final int height;
+
+    private final List<ButtonWidget> buttons;
+    private final String seedString;
 
     private long cooldownStart = Long.MAX_VALUE;
     private boolean allowInteractions;
+    private int lastPreviewFrame;
 
-    public SeedQueuePreview(SeedQueueEntry seedQueueEntry) {
+    public SeedQueuePreview(SeedQueueWallScreen wall, SeedQueueEntry seedQueueEntry) {
+        this.wall = wall;
         this.seedQueueEntry = seedQueueEntry;
-        // 1.7.10 Atum has no seed provider, a set seed is configured in Atum.seed
-        this.seedString = Atum.seed == null || Atum.seed.isEmpty() ? String.valueOf(seedQueueEntry.getLevelInfo().getSeed()) : "Set Seed";
+
         this.client = MinecraftClient.getInstance();
+
+        int scale = SeedQueue.config.calculateSimulatedScaleFactor(
+                this.client.options.guiScale,
+                this.client.options.forcesUnicodeFont
+        );
+        this.width = (int) Math.ceil((double) SeedQueue.config.simulatedWindowSize.width() / scale);
+        this.height = (int) Math.ceil((double) SeedQueue.config.simulatedWindowSize.height() / scale);
+
+        this.buttons = WorldPreviewProperties.createMenu(this.width, this.height);
+
+        // 1.7.10 Atum has no seed provider, a set seed is configured in Atum.seed
+        if (Atum.seed == null || Atum.seed.isEmpty()) {
+            this.seedString = String.valueOf(seedQueueEntry.getLevelInfo().getSeed());
+        } else {
+            this.seedString = "Set Seed";
+        }
+
+        this.updatePreviewProperties();
+    }
+
+    private void updatePreviewProperties() {
+        if (this.previewProperties == (this.previewProperties = this.seedQueueEntry.getPreviewProperties())) {
+            return;
+        }
+        if (this.previewProperties != null) {
+            this.worldRenderer = SeedQueueWallScreen.getOrCreateWorldRenderer(this.previewProperties.world);
+        } else {
+            this.worldRenderer = null;
+        }
+    }
+
+    public void render() {
+        this.updatePreviewProperties();
+
+        this.wall.setOrtho(this.width, this.height);
+        if (!this.isPreviewReady()) {
+            SeedQueuePreview.renderBackground(this.width, this.height);
+            if (this.previewProperties != null) {
+                this.buildChunks();
+            }
+            this.renderLoading();
+        } else {
+            this.renderPreview();
+            if (!this.seedQueueEntry.isReady()) {
+                this.renderLoadingInCorner();
+            }
+            this.allowInteractions = true;
+        }
+
+        this.wall.resetOrtho();
+    }
+
+    private void renderPreview() {
+        SeedQueuePreviewFrameBuffer frameBuffer = this.seedQueueEntry.getFrameBuffer();
+        if (this.previewProperties != null) {
+            if (this.shouldRedrawPreview()) {
+                this.redrawPreview(frameBuffer);
+            } else {
+                this.buildChunks();
+            }
+        }
+        this.wall.setOrtho(this.width, this.height);
+        frameBuffer.draw(this.width, this.height);
+    }
+
+    private void redrawPreview(SeedQueuePreviewFrameBuffer frameBuffer) {
+        frameBuffer.beginWrite();
+        // 1.8.9 fills the preview with the light blue overlay it suppresses in WorldRenderer here,
+        // 1.7.10 clears the framebuffer to the fog color in GameRenderer#renderWorld instead
+        this.run(properties -> {
+            // like GameRenderer#renderWorld called every frame in game, chunks are built until the deadline
+            properties.buildChunks(this.wall.getBuildDeadline());
+            properties.render(0, 0, this.buttons, this.width, this.height);
+        });
+        frameBuffer.endWrite();
+
+        this.client.getFramebuffer().bind(false);
+        this.wall.refreshViewport();
+        this.lastPreviewFrame = this.wall.frame;
+    }
+
+    private void renderLoading() {
+        String title = I18n.translate("menu.loadingLevel");
+        this.client.textRenderer.draw(title, (this.width - this.client.textRenderer.getStringWidth(title)) / 2, this.height / 2 - 4 - 16, 16777215, true);
+
+        String progress = this.getProgressText();
+        this.client.textRenderer.draw(progress, (this.width - this.client.textRenderer.getStringWidth(progress)) / 2, this.height / 2 - 4 + 8, 16777215, true);
+
+        if (this.seedString != null && !this.seedString.isEmpty()) {
+            this.client.textRenderer.draw(this.seedString, (this.width - this.client.textRenderer.getStringWidth(this.seedString)) / 2, this.height / 2 - 4 - 40, 16777215, true);
+        }
+    }
+
+    private void renderLoadingInCorner() {
+        String title = I18n.translate("menu.loadingLevel");
+        this.client.textRenderer.draw(title, 5, this.height - 5 - 9 - 24, 16777215, true);
+
+        this.client.textRenderer.draw(this.getProgressText(), 5, this.height - 5 - 9, 16777215, true);
+
+        if (this.seedString != null && !this.seedString.isEmpty()) {
+            this.client.textRenderer.draw(this.seedString, 5, this.height - 5 - 9 - 40, 16777215, true);
+        }
     }
 
     /**
-     * Renders the chunk map in the given area, in framebuffer pixels.
-     *
-     * @param textScale The scale for text, usually the GUI scale.
+     * 1.8.9 shows the server operation, 1.7.10's integrated server only sets it at the start of world generation,
+     * so the generation progress is shown with it.
      */
-    public void render(Layout.Pos pos, int textScale) {
-        this.allowInteractions = true;
+    private String getProgressText() {
+        return I18n.translate("menu.generatingTerrain") + " " + Math.max(0, Math.min(100, this.seedQueueEntry.getProgressPercentage())) + "%";
+    }
 
-        int cellSize = Math.max(1, Math.min(pos.width, pos.height) * 3 / 5 / SeedQueueEntry.SPAWN_AREA_SIZE);
-        int mapSize = cellSize * SeedQueueEntry.SPAWN_AREA_SIZE;
-        int mapX = pos.x + (pos.width - mapSize) / 2;
-        int mapY = pos.y + (pos.height - mapSize) / 2 + this.client.textRenderer.fontHeight * textScale;
-        this.renderChunkMap(mapX, mapY, cellSize);
-
-        if (!this.seedQueueEntry.isReady()) {
-            // like 1.8.9 SeedQueue's loading text: the progress and the seed (or "Set Seed" for set seeds)
-            int lineHeight = (this.client.textRenderer.fontHeight + 4) * textScale;
-            this.drawCenteredText(Math.max(0, Math.min(100, this.seedQueueEntry.getProgressPercentage())) + "%", pos, mapY - lineHeight, textScale);
-            this.drawCenteredText(this.seedString, pos, mapY - 2 * lineHeight, textScale);
+    public void build() {
+        this.updatePreviewProperties();
+        if (this.previewProperties != null) {
+            this.buildChunks();
         }
     }
 
-    private void drawCenteredText(String text, Layout.Pos pos, int y, int textScale) {
-        int textWidth = this.client.textRenderer.getStringWidth(text) * textScale;
-        GL11.glPushMatrix();
-        GL11.glTranslatef(pos.x + (pos.width - textWidth) / 2.0F, y, 0.0F);
-        GL11.glScalef(textScale, textScale, 1.0F);
-        this.client.textRenderer.draw(text, 0, 0, 0xFFFFFF, true);
-        GL11.glPopMatrix();
+    private void buildChunks() {
+        long deadline = this.wall.getBuildDeadline();
+        this.run(properties -> {
+            properties.tickPackets();
+            properties.tickEntities();
+            properties.tickWorld();
+            properties.buildChunks(deadline);
+        });
     }
 
-    private void renderChunkMap(int x, int y, int cellSize) {
-        int generated = this.seedQueueEntry.getGeneratedChunks();
-        Tessellator tessellator = Tessellator.INSTANCE;
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        tessellator.begin();
-        for (int chunkX = 0; chunkX < SeedQueueEntry.SPAWN_AREA_SIZE; chunkX++) {
-            for (int chunkZ = 0; chunkZ < SeedQueueEntry.SPAWN_AREA_SIZE; chunkZ++) {
-                // chunks are generated x outer, z inner (see MinecraftServer#prepareWorlds)
-                tessellator.color(chunkX * SeedQueueEntry.SPAWN_AREA_SIZE + chunkZ < generated ? CHUNK_GENERATED : CHUNK_EMPTY, 255);
-                int x1 = x + chunkX * cellSize;
-                int y1 = y + chunkZ * cellSize;
-                tessellator.vertex(x1, y1 + cellSize, 0.0);
-                tessellator.vertex(x1 + cellSize, y1 + cellSize, 0.0);
-                tessellator.vertex(x1 + cellSize, y1, 0.0);
-                tessellator.vertex(x1, y1, 0.0);
-            }
+    private void run(Consumer<WorldPreviewProperties> consumer) {
+        WorldRenderer worldRenderer = WorldPreview.worldRenderer;
+        WorldPreviewProperties properties = WorldPreview.properties;
+        try {
+            WorldPreview.worldRenderer = this.worldRenderer;
+            WorldPreview.properties = this.previewProperties;
+            WorldPreview.properties.run(consumer);
+        } finally {
+            WorldPreview.worldRenderer = worldRenderer;
+            WorldPreview.properties = properties;
         }
-        tessellator.end();
-        GL11.glEnable(GL11.GL_TEXTURE_2D);
+    }
+
+    private boolean shouldRedrawPreview() {
+        return this.lastPreviewFrame == 0 || this.wall.frame - this.lastPreviewFrame >= SeedQueue.config.wallFPS / SeedQueue.config.previewFPS;
+    }
+
+    private boolean isPreviewReady() {
+        return this.seedQueueEntry.hasFrameBuffer() || (this.worldRenderer != null && this.getCompletedChunkCount() > 0);
+    }
+
+    /**
+     * 1.8.9 parses the completed chunk count from {@code WorldRenderer#getChunksDebugString},
+     * 1.7.10 only updates that count while rendering, so the built chunks are counted instead.
+     */
+    private int getCompletedChunkCount() {
+        return ((SQWorldRenderer) this.worldRenderer).seedQueue$getCompletedChunkCount();
+    }
+
+    public boolean isRenderingReady() {
+        return this.isPreviewReady();
     }
 
     public boolean areInteractionsAllowed() {
@@ -113,5 +233,21 @@ public class SeedQueuePreview {
 
     public SeedQueueEntry getSeedQueueEntry() {
         return this.seedQueueEntry;
+    }
+
+    // see Screen#renderBackground
+    public static void renderBackground(int width, int height) {
+        Tessellator tessellator = Tessellator.INSTANCE;
+        MinecraftClient.getInstance().getTextureManager().bindTexture(OPTIONS_BACKGROUND_TEXTURE);
+        GL11.glDisable(GL11.GL_LIGHTING);
+        GL11.glDisable(GL11.GL_FOG);
+        GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+        tessellator.begin();
+        tessellator.color(4210752);
+        tessellator.vertex(0.0, height, 0.0, 0.0, height / 32.0F);
+        tessellator.vertex(width, height, 0.0, width / 32.0F, height / 32.0F);
+        tessellator.vertex(width, 0.0, 0.0, width / 32.0F, 0.0);
+        tessellator.vertex(0.0, 0.0, 0.0, 0.0, 0.0);
+        tessellator.end();
     }
 }

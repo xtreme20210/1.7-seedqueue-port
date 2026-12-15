@@ -295,6 +295,18 @@ generates on its own server thread, so each world sees exactly the single-thread
 biomes, first single-threaded as the reference, then on 8 threads at once, for 3 rounds. With
 `-PsharedSurfaceBlocks=true` (vanilla behaviour): 80–130 chunks wrong every round. With the fix: 0/9000.
 
+### Plains decoration count race (found 2026-12-14, fixed)
+
+The suite run after the preview work found 4 differing chunks in one busy round (seed 1, plains/river: tall grass,
+flowers, water). `PlainsBiome#decorate` picks the chunk's flower and grass counts from a noise value and writes them
+into its decorator (`flowersPerChunk` 15/4, `grassPerChunk` 5/10), which `BiomeDecorator#generate` reads later. The
+biome and its decorator are singletons, so a plains chunk in another world can overwrite the counts in between. Every
+other biome only sets decorator counts in its constructor. The 1.8.9 port has the same plains code and no fix.
+
+**Fix:** `PlainsBiomeMixin` redirects both writes into per-thread values on the decorator, and `BiomeDecoratorMixin`
+reads them in `generate` (falling back to the field) and clears them with its other per-thread state. Verification:
+`runDeterminism` 4× with different seed orders, all 16 concurrent and busy rounds identical to the baseline.
+
 ---
 
 ## Alignment with the 1.8.9 port (2026-12-14)
@@ -361,7 +373,8 @@ is. The port now follows its layout, names and approaches, and only diverges whe
   inventory and chat keys in game. Fixed by using 1.8.9's multi-key bindings, which are not vanilla key bindings.
 
 **Not ported:** the Wall's debug FPS graph and profiler overlay, animated textures, StandardSettings and
-state-output compat, the stronghold `field_25` randomizer (decorative stone choice only), WorldPreview.
+state-output compat, the stronghold `field_25` randomizer (decorative stone choice only). WorldPreview was ported
+afterwards, see "World previews" below.
 
 **Mixin pitfalls hit during the alignment:**
 - A mixin with several lambda field initializers (`ThreadLocal.withInitial(() -> ...)`) and no constructor only got
@@ -376,3 +389,49 @@ state-output compat, the stronghold `field_25` randomizer (decorative stone choi
 and determinism (every round identical, now including solo-1 vs solo-2 thanks to per-thread `BigTreeFeature`) all
 PASSED. Soak test, 60 plays + 120 Wall resets: PASSED, heap flat at ~300 MB, at most 3 servers stopping at once,
 no exceptions, no "Stream Closed", no OOM.
+
+## World previews (2026-12-14)
+
+The Wall used to show a chunk map, which turned into a plain white square once a world was generated. It now renders
+the world like 1.8.9 SeedQueue, using a port of 1.8.9's built-in WorldPreview (`worldpreview/`,
+`mixin/included/worldpreview/`, `compat/SeedQueuePreviewFrameBuffer`, `SeedQueuePreview`, Wall viewport rendering).
+
+**How it works (same as 1.8.9):** at the end of `prepareWorlds` the server thread creates a client world, a client
+player at the spawn position and a fake server player, and queues the packets a joining player would get: the
+chunks within `previewChunkDistance` with their block entities, the tracked entities in them, time, weather, game
+mode and scoreboard. The Wall applies `previewDataLimit` packets per frame, ticks new entities and renders each
+preview with its own `WorldRenderer` (pooled, reused once an entry is gone) into a framebuffer at
+`simulatedWindowSize`, redrawn at `previewFPS` and drawn into the instance's viewport with the pause menu on top.
+With `generateFakePreview` an unlocked world only generates the chunks the preview shows (11x7 chunks with the
+default distance, in front of the player) instead of the 25x25 spawn area, the player spawns where the preview
+shows them, and the key pair is not generated. `waitForPreviewSetup` keeps a world off the Wall until it has
+rendered chunks.
+
+**1.7.10 differences:**
+- **Chunks are built on the render thread.** 1.7.10 has no chunk builder threads: `WorldRenderer#method_1375`
+  (updateRenderers) builds chunk sections when called. Previews call it in a loop until half the frame time at
+  `wallFPS` has passed (`SeedQueueWallScreen#getBuildDeadline`), visible sections first; each preview builds at least
+  one section per frame. Vanilla only moves the section grid to the camera while rendering (`method_1374`), so
+  `WorldRendererMixin#seedQueue$updateCameraPosition` does that before building.
+- **Readiness:** 1.8.9 parses the rendered chunk count from the chunk debug string. 1.7.10 only updates it while
+  rendering, so built, non-empty sections are counted instead.
+- **View distance:** 1.7.10 reads `viewDistance` in `reload` and again every frame in `method_1374` (reloading when
+  it changed), so both reads use `previewChunkDistance` on the Wall.
+- **Spawn position:** 1.7.10's `ServerPlayerEntity` constructor keeps x/z in locals, which are replaced
+  before `getTopY` (1.8.9 modifies the `BlockPos` argument). There is no world border.
+- **Client player:** its y is at eye height in 1.7.10; `copyPosition` adds the offset. There are no player model parts
+  or `UpdateEntityNbt` packets. The fog color uses `viewDistance / 16` like 1.7.10's `GameRenderer#tick`.
+- **Chat:** 1.7.10 (and 1.8.9) post "Your game mode has been updated" for the game mode packet. The chat is shared
+  with the game, so the message is suppressed while a preview is rendering.
+- **Movement input:** the game gives its player an `Input` after creating it (`MinecraftClient#connect`), so previews
+  do too. OptiFine's `updateRenderers` reads it to check if the player is moving and crashed without it (found on a
+  user's OptiFabric instance; 1.8.9 SeedQueue declares OptiFabric incompatible). Tested by the user on that instance.
+- **No StandardSettings:** previews use the current options and perspective 0. The settings cache is not ported.
+- **Loading text:** 1.7.10's integrated server sets its operation only once, so the loading screen and corner text
+  show "Building terrain" with the generation percentage instead of the server operation.
+- Without the chunk map, `SeedQueueEntry` counts the spawn area chunks against the area actually generated (77 with a
+  fake preview, 625 without).
+
+**Test results with previews (2026-12-14):** Wall test PASSED with real previews in its screenshots, and the 30-reset
+benchmark ran at ~10 resets/s. Autotest, surface race test and determinism also PASSED. Soak test, 60 plays + 120 Wall
+resets: PASSED, heap ~240–450 MB and flat over the session, no stopped servers left in memory, no exceptions.

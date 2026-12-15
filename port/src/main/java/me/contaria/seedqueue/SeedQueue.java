@@ -1,5 +1,6 @@
 package me.contaria.seedqueue;
 
+import me.contaria.seedqueue.compat.SeedQueuePreviewFrameBuffer;
 import me.contaria.seedqueue.debug.SeedQueueAutoTest;
 import me.contaria.seedqueue.debug.SeedQueueSystemInfo;
 import me.contaria.seedqueue.debug.SeedQueueWatchdog;
@@ -273,6 +274,7 @@ public class SeedQueue implements ClientModInitializer {
 
     /**
      * Clears the queue and discards all the active {@link SeedQueueEntry}'s.
+     * Also clears any other resources like caches and the Wall Screen WorldRenderers.
      */
     private static void clear() {
         LOGGER.info("Clearing SeedQueue...");
@@ -291,6 +293,9 @@ public class SeedQueue implements ClientModInitializer {
                 return serverThread == null || !serverThread.isAlive();
             });
         }
+
+        SeedQueueWallScreen.clearWorldRenderers();
+        SeedQueuePreviewFrameBuffer.clearFramebufferPool();
         System.gc();
     }
 

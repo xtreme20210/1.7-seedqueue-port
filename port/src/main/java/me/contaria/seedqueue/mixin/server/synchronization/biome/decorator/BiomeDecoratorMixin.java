@@ -1,9 +1,11 @@
 package me.contaria.seedqueue.mixin.server.synchronization.biome.decorator;
 
+import me.contaria.seedqueue.interfaces.SQBiomeDecorator;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeDecorator;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -16,9 +18,16 @@ import java.util.Random;
  * 1.7.10: decorate is method_3848, the chunk position is stored as two ints (field_4689, field_4690) instead of
  * startPos, and there are no customized world properties. 1.7.10's ore features are fixed and immutable, so they
  * don't have to be recreated like in 1.8.9 SeedQueue.
+ * <p>
+ * 1.7.10 addition: plains set flowersPerChunk and grassPerChunk per chunk, see PlainsBiomeMixin.
  */
 @Mixin(BiomeDecorator.class)
-public abstract class BiomeDecoratorMixin {
+public abstract class BiomeDecoratorMixin implements SQBiomeDecorator {
+    @Shadow
+    protected int flowersPerChunk;
+    @Shadow
+    protected int grassPerChunk;
+
     @Unique
     protected final ThreadLocal<World> threadedWorld = new ThreadLocal<>();
     @Unique
@@ -27,6 +36,10 @@ public abstract class BiomeDecoratorMixin {
     protected final ThreadLocal<Integer> threadedChunkX = new ThreadLocal<>();
     @Unique
     protected final ThreadLocal<Integer> threadedChunkZ = new ThreadLocal<>();
+    @Unique
+    private final ThreadLocal<Integer> threadedFlowersPerChunk = new ThreadLocal<>();
+    @Unique
+    private final ThreadLocal<Integer> threadedGrassPerChunk = new ThreadLocal<>();
 
     @Redirect(
             method = "method_3848",
@@ -85,6 +98,44 @@ public abstract class BiomeDecoratorMixin {
         this.threadedRandom.remove();
         this.threadedChunkX.remove();
         this.threadedChunkZ.remove();
+        this.threadedFlowersPerChunk.remove();
+        this.threadedGrassPerChunk.remove();
+    }
+
+    @Override
+    public void seedQueue$setThreadedFlowersPerChunk(int flowersPerChunk) {
+        this.threadedFlowersPerChunk.set(flowersPerChunk);
+    }
+
+    @Override
+    public void seedQueue$setThreadedGrassPerChunk(int grassPerChunk) {
+        this.threadedGrassPerChunk.set(grassPerChunk);
+    }
+
+    @Redirect(
+            method = "generate",
+            at = @At(
+                    value = "FIELD",
+                    target = "Lnet/minecraft/world/biome/BiomeDecorator;flowersPerChunk:I",
+                    opcode = Opcodes.GETFIELD
+            )
+    )
+    private int getThreadedFlowersPerChunk(BiomeDecorator decorator) {
+        Integer flowersPerChunk = this.threadedFlowersPerChunk.get();
+        return flowersPerChunk != null ? flowersPerChunk : this.flowersPerChunk;
+    }
+
+    @Redirect(
+            method = "generate",
+            at = @At(
+                    value = "FIELD",
+                    target = "Lnet/minecraft/world/biome/BiomeDecorator;grassPerChunk:I",
+                    opcode = Opcodes.GETFIELD
+            )
+    )
+    private int getThreadedGrassPerChunk(BiomeDecorator decorator) {
+        Integer grassPerChunk = this.threadedGrassPerChunk.get();
+        return grassPerChunk != null ? grassPerChunk : this.grassPerChunk;
     }
 
     @Redirect(

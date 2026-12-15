@@ -4,6 +4,12 @@ import me.contaria.seedqueue.SeedQueue;
 import me.contaria.seedqueue.SeedQueueEntry;
 import me.contaria.seedqueue.SeedQueueThread;
 import me.contaria.seedqueue.keybindings.SeedQueueKeyBindings;
+import me.contaria.seedqueue.mixin.accessor.WorldRendererAccessor;
+import me.contaria.seedqueue.worldpreview.WorldPreviewProperties;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.render.WorldRenderer;
+import net.minecraft.client.world.ClientWorld;
+import org.lwjgl.opengl.Display;
 import me.contaria.seedqueue.sounds.SeedQueueSounds;
 import me.voidxwalker.autoreset.Atum;
 import net.minecraft.client.gui.DrawableHelper;
@@ -27,10 +33,12 @@ import java.util.function.Predicate;
  * The Wall Screen, ported from 1.16 SeedQueue.
  * <p>
  * The instance management (main, locked and preparing groups, locking, resetting, scheduling, benchmarking) follows
- * 1.16 closely. Rendering is always chunkmap mode since 1.7.10 has no WorldPreview, see {@link SeedQueuePreview}.
- * Positions are in framebuffer pixels like 1.16, so custom layouts work the same.
+ * 1.16 closely. Previews are rendered like 1.8.9 SeedQueue (see {@link SeedQueuePreview}), each instance is drawn
+ * into its own viewport. Positions are in framebuffer pixels like 1.16, so custom layouts work the same.
  */
 public class SeedQueueWallScreen extends Screen {
+    private static final Set<WorldRenderer> WORLD_RENDERERS = new HashSet<>();
+
     public static final Identifier CUSTOM_LAYOUT = new Identifier("seedqueue", "wall/custom_layout.json");
     private static final Identifier WALL_BACKGROUND = new Identifier("seedqueue", "textures/gui/wall/background.png");
     private static final Identifier WALL_OVERLAY = new Identifier("seedqueue", "textures/gui/wall/overlay.png");
@@ -64,6 +72,10 @@ public class SeedQueueWallScreen extends Screen {
     private int lockHeight = 26;
 
     private int ticks;
+    protected int frame;
+    private long frameStart;
+    @Nullable
+    private Layout.Pos currentPos;
     private int nextResetSoundTick;
 
     protected long benchmarkStart;
@@ -107,6 +119,9 @@ public class SeedQueueWallScreen extends Screen {
 
     @Override
     public void render(int mouseX, int mouseY, float tickDelta) {
+        this.frame++;
+        this.frameStart = System.nanoTime();
+
         this.updatePreviews();
 
         if (this.background != null) {
@@ -115,24 +130,27 @@ public class SeedQueueWallScreen extends Screen {
             this.renderDirtBackground(0);
         }
 
-        int textScale = new Window(this.client, this.client.width, this.client.height).getScaleFactor();
-        this.beginPixelSpace();
         for (int i = 0; i < this.layout.main.size(); i++) {
-            this.renderInstance(this.mainPreviews[i], this.layout.main, i, textScale);
+            this.renderInstance(this.mainPreviews[i], this.layout.main, i);
         }
         if (this.layout.locked != null && this.lockedPreviews != null) {
             for (int i = 0; i < this.layout.locked.size(); i++) {
-                this.renderInstance(i < this.lockedPreviews.size() ? this.lockedPreviews.get(i) : null, this.layout.locked, i, textScale);
+                this.renderInstance(i < this.lockedPreviews.size() ? this.lockedPreviews.get(i) : null, this.layout.locked, i);
             }
         }
         int i = 0;
         for (Layout.Group group : this.layout.preparing) {
             int offset = i;
             for (; i < offset + group.size(); i++) {
-                this.renderInstance(i < this.preparingPreviews.size() ? this.preparingPreviews.get(i) : null, group, i - offset, textScale);
+                this.renderInstance(i < this.preparingPreviews.size() ? this.preparingPreviews.get(i) : null, group, i - offset);
             }
         }
-        this.endPixelSpace();
+
+        for (; i < this.preparingPreviews.size(); i++) {
+            this.preparingPreviews.get(i).build();
+        }
+
+        this.resetViewport();
 
         if (this.overlay != null) {
             this.drawFullscreenTexture(this.overlay, this.width, this.height);
@@ -140,29 +158,69 @@ public class SeedQueueWallScreen extends Screen {
         this.renderBenchmark();
     }
 
-    private void renderInstance(@Nullable SeedQueuePreview instance, Layout.Group group, int index, int textScale) {
+    private void renderInstance(@Nullable SeedQueuePreview instance, Layout.Group group, int index) {
         Layout.Pos pos = group.getPos(index);
         if (pos == null) {
             return;
         }
-        if (instance == null) {
-            if (group.instanceBackground && this.instanceBackground != null) {
-                this.drawTexture(this.instanceBackground, pos.x, pos.y, pos.width, pos.height);
+
+        this.setViewport(pos);
+
+        if (instance == null || (SeedQueue.config.waitForPreviewSetup && !instance.isRenderingReady())) {
+            this.renderInstanceBackground(group, index);
+            if (instance != null) {
+                instance.build();
             }
+            this.resetViewport();
             return;
         }
 
-        instance.render(pos, textScale);
+        SeedQueueWallScreen.startRenderingPreview();
+        instance.render();
+        SeedQueueWallScreen.stopRenderingPreview();
 
-        if (group.instanceOverlay && this.instanceOverlay != null) {
-            this.drawTexture(this.instanceOverlay, pos.x, pos.y, pos.width, pos.height);
-        }
+        this.renderInstanceOverlay(group);
+
+        this.resetViewport();
+
         if (instance.getSeedQueueEntry().isLocked()) {
             this.drawLock(pos);
         }
     }
 
+    private void renderInstanceBackground(Layout.Group group, int index) {
+        if (!group.instanceBackground) {
+            return;
+        }
+        if (!SeedQueue.config.waitForPreviewSetup && this.layout.main == group && !this.blockedMainPositions.contains(index)) {
+            this.renderPreviewBackground();
+            this.renderInstanceOverlay(group);
+        } else if (this.instanceBackground != null) {
+            this.drawFullscreenTexture(this.instanceBackground, this.width, this.height);
+        }
+    }
+
+    private void renderPreviewBackground() {
+        int scale = SeedQueue.config.calculateSimulatedScaleFactor(
+                this.client.options.guiScale,
+                this.client.options.forcesUnicodeFont
+        );
+        int width = SeedQueue.config.simulatedWindowSize.width() / scale;
+        int height = SeedQueue.config.simulatedWindowSize.height() / scale;
+
+        this.setOrtho(width, height);
+        SeedQueuePreview.renderBackground(width, height);
+        this.resetOrtho();
+    }
+
+    private void renderInstanceOverlay(Layout.Group group) {
+        if (group.instanceOverlay && this.instanceOverlay != null) {
+            this.drawFullscreenTexture(this.instanceOverlay, this.width, this.height);
+        }
+    }
+
     private void drawLock(Layout.Pos pos) {
+        this.setOrtho(this.client.width, this.client.height);
         // like 1.16, the lock is drawn at the left of the instance with the full height of the instance
         int fullWidth = (int) ((double) pos.height * this.lockWidth / this.lockHeight);
         int width = Math.min(pos.width, fullWidth);
@@ -172,6 +230,7 @@ public class SeedQueueWallScreen extends Screen {
         GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
         DrawableHelper.drawTexture(pos.x, pos.y, 0.0F, 0.0F, (int) ((double) this.lockWidth * width / fullWidth), this.lockHeight, width, pos.height, this.lockWidth, this.lockHeight);
         GL11.glDisable(GL11.GL_BLEND);
+        this.resetOrtho();
     }
 
     private void drawTexture(Identifier texture, int x, int y, int width, int height) {
@@ -201,25 +260,53 @@ public class SeedQueueWallScreen extends Screen {
         }
     }
 
-    /**
-     * Switches the projection from GUI coordinates to framebuffer pixels.
-     */
-    private void beginPixelSpace() {
+    private void setViewport(Layout.Pos pos) {
+        this.setViewport(pos.x, this.client.height - pos.height - pos.y, pos.width, pos.height);
+        this.currentPos = pos;
+    }
+
+    private void setViewport(int x, int y, int width, int height) {
+        GL11.glViewport(x, y, width, height);
+    }
+
+    protected void refreshViewport() {
+        if (this.currentPos != null) {
+            SeedQueueWallScreen.stopRenderingPreview();
+            this.setViewport(this.currentPos);
+            SeedQueueWallScreen.startRenderingPreview();
+        }
+    }
+
+    private void resetViewport() {
+        Window window = new Window(this.client, this.client.width, this.client.height);
+        this.setViewport(0, 0, this.client.width, this.client.height);
+        this.setOrtho(window.getWidth(), window.getHeight());
+        this.currentPos = null;
+    }
+
+    protected void setOrtho(double width, double height) {
+        // see GameRenderer#setupHudMatrixMode or WorldPreviewProperties#renderWorld
+        // we need this to reset the ortho projection after simulating a different window size
+        GL11.glClear(256);
         GL11.glMatrixMode(GL11.GL_PROJECTION);
-        GL11.glPushMatrix();
         GL11.glLoadIdentity();
-        GL11.glOrtho(0.0, this.client.width, this.client.height, 0.0, 1000.0, 3000.0);
+        GL11.glOrtho(0.0D, width, height, 0.0D, 1000.0D, 3000.0D);
         GL11.glMatrixMode(GL11.GL_MODELVIEW);
-        GL11.glPushMatrix();
         GL11.glLoadIdentity();
         GL11.glTranslatef(0.0F, 0.0F, -2000.0F);
     }
 
-    private void endPixelSpace() {
-        GL11.glMatrixMode(GL11.GL_PROJECTION);
-        GL11.glPopMatrix();
-        GL11.glMatrixMode(GL11.GL_MODELVIEW);
-        GL11.glPopMatrix();
+    protected void resetOrtho() {
+        this.setOrtho(this.width, this.height);
+    }
+
+    /**
+     * 1.7.10 addition: chunks of previews are built on the render thread (1.8.9 has chunk builder threads),
+     * like GameRenderer#renderWorld in game they are built until half the frame time (at the Wall FPS) has passed.
+     * Each preview still builds at least one chunk per frame.
+     */
+    protected long getBuildDeadline() {
+        return this.frameStart + 1000000000L / SeedQueue.config.wallFPS / 2;
     }
 
     private boolean playSound(Identifier sound) {
@@ -250,7 +337,7 @@ public class SeedQueueWallScreen extends Screen {
         }
         for (SeedQueueEntry entry : this.getAvailableSeedQueueEntries()) {
             if (entry.isLocked()) {
-                this.addLockedPreview(new SeedQueuePreview(entry));
+                this.addLockedPreview(new SeedQueuePreview(this, entry));
             }
         }
         for (int i = 0; i < this.mainPreviews.length; i++) {
@@ -292,6 +379,8 @@ public class SeedQueueWallScreen extends Screen {
             this.preparingPreviews.remove(0);
         }
 
+        this.preparingPreviews.sort(Comparator.comparing(SeedQueuePreview::isRenderingReady, Comparator.reverseOrder()));
+
         List<Integer> previewsOrder = new ArrayList<>();
         for (int i = 0; i < this.mainPreviews.length; i++) {
             previewsOrder.add(i);
@@ -303,7 +392,7 @@ public class SeedQueueWallScreen extends Screen {
         }
 
         for (int i : previewsOrder) {
-            if (this.preparingPreviews.isEmpty()) {
+            if (this.preparingPreviews.isEmpty() || SeedQueue.config.waitForPreviewSetup && !this.preparingPreviews.get(0).isRenderingReady()) {
                 break;
             }
             if (this.mainPreviews[i] == null && !this.blockedMainPositions.contains(i)) {
@@ -336,11 +425,13 @@ public class SeedQueueWallScreen extends Screen {
             entries.sort(Comparator.comparing((SeedQueueEntry entry) -> entry.mainPosition).reversed());
 
             for (SeedQueueEntry entry : entries) {
-                this.preparingPreviews.add(new SeedQueuePreview(entry));
+                this.preparingPreviews.add(new SeedQueuePreview(this, entry));
                 if (--budget <= 0) {
                     break;
                 }
             }
+        } else {
+            clearWorldRenderer(getClearableWorldRenderer());
         }
     }
 
@@ -357,6 +448,9 @@ public class SeedQueueWallScreen extends Screen {
         List<SeedQueueEntry> entries = SeedQueue.getEntries();
         for (SeedQueuePreview instance : this.getInstances()) {
             entries.remove(instance.getSeedQueueEntry());
+        }
+        if (SeedQueue.config.waitForPreviewSetup) {
+            entries.removeIf(entry -> !entry.hasWorldPreview());
         }
         return entries;
     }
@@ -790,5 +884,85 @@ public class SeedQueueWallScreen extends Screen {
     @Override
     public boolean shouldPauseGame() {
         return false;
+    }
+
+    public static WorldRenderer getOrCreateWorldRenderer(ClientWorld world) {
+        WorldRenderer worldRenderer = getWorldRenderer(world);
+        if (worldRenderer != null) {
+            return worldRenderer;
+        }
+        worldRenderer = getClearableWorldRenderer();
+        if (worldRenderer != null) {
+            worldRenderer.setWorld(world);
+            return worldRenderer;
+        }
+        worldRenderer = getClearedWorldRenderer();
+        if (worldRenderer != null) {
+            worldRenderer.setWorld(world);
+            return worldRenderer;
+        }
+        worldRenderer = new WorldRenderer(MinecraftClient.getInstance());
+        WORLD_RENDERERS.add(worldRenderer);
+        worldRenderer.setWorld(world);
+        return worldRenderer;
+    }
+
+    public static void clearWorldRenderers() {
+        for (WorldRenderer worldRenderer : WORLD_RENDERERS) {
+            worldRenderer.setWorld(null);
+            // 1.7.10 has no chunk builder threads to stop
+            worldRenderer.cleanUp();
+        }
+        WORLD_RENDERERS.clear();
+    }
+
+    @Nullable
+    private static WorldRenderer getWorldRenderer(@Nullable ClientWorld world) {
+        for (WorldRenderer worldRenderer : WORLD_RENDERERS) {
+            if (getWorld(worldRenderer) == world) {
+                return worldRenderer;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static WorldRenderer getClearableWorldRenderer() {
+        for (WorldRenderer worldRenderer : WORLD_RENDERERS) {
+            ClientWorld worldRendererWorld = getWorld(worldRenderer);
+            if (worldRendererWorld != null && !SeedQueue.hasEntryMatching(entry -> {
+                WorldPreviewProperties previewProperties = entry.getPreviewProperties();
+                return previewProperties != null && previewProperties.world == worldRendererWorld;
+            })) {
+                return worldRenderer;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static WorldRenderer getClearedWorldRenderer() {
+        return getWorldRenderer(null);
+    }
+
+    private static void clearWorldRenderer(@Nullable WorldRenderer worldRenderer) {
+        if (worldRenderer != null) {
+            worldRenderer.setWorld(null);
+        }
+    }
+
+    @Nullable
+    private static ClientWorld getWorld(WorldRenderer worldRenderer) {
+        return ((WorldRendererAccessor) worldRenderer).seedQueue$getWorld();
+    }
+
+    private static void startRenderingPreview() {
+        MinecraftClient.getInstance().width = SeedQueue.config.simulatedWindowSize.width();
+        MinecraftClient.getInstance().height = SeedQueue.config.simulatedWindowSize.height();
+    }
+
+    private static void stopRenderingPreview() {
+        MinecraftClient.getInstance().width = Display.getWidth();
+        MinecraftClient.getInstance().height = Display.getHeight();
     }
 }
